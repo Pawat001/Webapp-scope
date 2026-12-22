@@ -40,7 +40,7 @@ export function ReviewListPage({ search, onSearch }: { search: ReviewListSearch;
 
   return (
     <>
-      <PageHeader title="ตรวจประเมิน" description="ตรวจข้อมูลภาระงาน หลักฐาน และคะแนนที่บุคลากรส่งมา คะแนนที่บุคลากรเสนอจะถูกเก็บไว้แยกจากคะแนนที่ผู้ตรวจอนุมัติเสมอ" />
+      <PageHeader title="ตรวจประเมิน" description="ตรวจข้อมูลภาระงาน หลักฐาน และพิจารณากำหนดคะแนนโดยผู้ประเมินจะถูกเก็บไว้แยกจากคะแนนที่ผู้ตรวจอนุมัติเสมอ" />
       <section className="surface overflow-hidden" aria-label="รายการแบบประเมิน">
         <div className="flex flex-col gap-3 border-b p-3 md:flex-row md:items-center">
           <div className="relative min-w-0 flex-1">

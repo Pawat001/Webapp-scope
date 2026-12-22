@@ -12,6 +12,7 @@ export const keys = {
   usage: (versionId: Id) => ["usage", versionId] as const,
   summaries: (periodId: Id) => ["summaries", periodId] as const,
   bundle: (submissionId: Id) => ["bundle", submissionId] as const,
+  personnelWorkload: (submissionId: Id) => ["personnel-workload", submissionId] as const,
   mySubmissions: (userId: Id) => ["my-submissions", userId] as const,
   audit: ["audit"] as const,
 };
@@ -52,6 +53,15 @@ export function useBundle(submissionId: Id | undefined) {
   return useQuery({
     queryKey: keys.bundle(submissionId ?? "none"),
     queryFn: () => getService().getSubmissionBundle(submissionId ?? ""),
+    enabled: Boolean(submissionId),
+    retry: false,
+  });
+}
+
+export function usePersonnelWorkloadView(submissionId: Id | undefined) {
+  return useQuery({
+    queryKey: keys.personnelWorkload(submissionId ?? "none"),
+    queryFn: () => getService().getPersonnelWorkloadView(submissionId ?? ""),
     enabled: Boolean(submissionId),
     retry: false,
   });

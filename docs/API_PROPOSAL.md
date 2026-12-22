@@ -111,10 +111,11 @@ Example node:
 | GET    | /periods/{id}/submissions         | admin        | `SubmissionSummary[]`; should support `?status=&q=&page=&pageSize=`                   |
 | GET    | /me/submissions                   | personnel    | Own submissions                                                                       |
 | PUT    | /periods/{id}/my-submission       | personnel    | Get or create the draft; stores the round's `versionId`                               |
-| GET    | /submissions/{id}                 | owner, admin | `SubmissionBundle` (submission, user, period, version, nodes, entries, history)       |
+| GET    | /submissions/{id}/workload        | personnel    | Own workload view; factual values, participation facts and evidence only              |
+| GET    | /submissions/{id}/assessment      | admin        | Admin assessment view; workload, criteria, assessments and review history             |
 | POST   | /submissions/{id}/submit          | owner        | draft -> submitted, revision_required -> resubmitted; 422 when entries are incomplete |
-| POST   | /submissions/{id}/entries         | owner        | `{ nodeId }` -> `WorkEntry`                                                           |
-| PATCH  | /entries/{id}                     | owner        | `{ values?, scoreInput?, note? }`; server recomputes `proposedScore`                  |
+| POST   | /submissions/{id}/entries         | owner        | `{ nodeId }` -> `WorkloadEntry`                                                       |
+| PATCH  | /entries/{id}                     | owner        | `{ values?, participationFacts?, note? }`; factual workload data only                 |
 | DELETE | /entries/{id}                     | owner        |                                                                                       |
 | POST   | /entries/{id}/attachments         | owner        | multipart: `slotId`, `file`; enforce type and size from the criterion                 |
 | PATCH  | /entries/{id}/attachments/{attId} | owner        | `{ description }`                                                                     |
@@ -123,12 +124,30 @@ Example node:
 
 Owner writes are allowed only in `draft` or `revision_required`.
 
+The persisted entry and assessment data are separate:
+
+- `WorkloadEntry` contains `values`, `participationFacts`, notes, attachment references and
+  timestamps. It contains no scores or review decisions.
+- `AssessmentRecord` contains an Admin-assigned score, decision, reviewer, timestamp, reason,
+  rubric version, submission reference and assessment cycle. A later assessment supersedes an
+  earlier one rather than overwriting it. The submission reference keeps the history queryable if
+  its workload entry is later removed during a revision.
+- `EvidenceAssessment` records Admin verification for an individual attachment and cycle.
+- A removed workload entry is retained as an archived workload record. Removed/replaced files
+  retain their attachment metadata and IndexedDB bytes; historical attachment reads are Admin-only.
+- Personnel workload reads and writes are authorized in the service layer by role and submission
+  ownership. The transitional combined bundle is Admin-only.
+- V1 `scoreInput`, `proposedScore` and entry review fields are retained in
+  `legacyAssessmentSnapshots` and `legacyEntryStates` during the compatibility period. Snapshots
+  retain submission and criterion references so they remain queryable if an entry is later removed.
+  They are historical/compatibility data, not active Personnel-editable fields.
+
 ## Review (admin)
 
 | Method | Path                             | Purpose                                                                                  |
 | ------ | -------------------------------- | ---------------------------------------------------------------------------------------- |
 | POST   | /submissions/{id}/review-actions | `{ action: "start", "request_revision", "approve" or "reject", comment }`                |
-| PUT    | /entries/{id}/review             | `{ decision, approvedScore, comment }`; never alters submitted values or `proposedScore` |
+| PUT    | /entries/{id}/assessment         | `{ decision, score, reason }`; appends an `AssessmentRecord` without changing workload data |
 | POST   | /submissions/{id}/comments       | `{ comment }` -> `ReviewEvent`                                                           |
 | GET    | /audit?limit=                    | Recent `AuditEvent[]`                                                                    |
 
@@ -136,11 +155,11 @@ Transitions: submitted/resubmitted -> under_review -> revision_required, approve
 Approve requires every entry to be approved or rejected. Each change appends a `ReviewEvent`
 (`status`, `entry_decision`, `score_adjusted` with previous and new score, `comment`).
 
-## Scoring (must match `src/domain/scoring.ts`)
+## Legacy scoring compatibility
 
-Entry score = base by mode (option score, main/co score, manual clamped to min-max, or matching range)
-x optional multiplier field. Criterion total = own entries + children, limited by `cap`.
-Approved total counts only approved entries at `approvedScore ?? proposedScore`.
+`scoreInput` and `proposedScore` remain readable only for records migrated from V1. New
+Personnel writes must not include them. Approved results are read from Admin `AssessmentRecord`
+history; migration must not recalculate or silently promote a legacy proposed score.
 
 ## Open questions for the backend team
 

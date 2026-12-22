@@ -1,11 +1,11 @@
-import { ChevronDown, ChevronRight, MessageSquareWarning, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { Fragment } from "react";
-import { DecisionBadge, ToneBadge } from "@/components/common/status-badge";
+import { ToneBadge } from "@/components/common/status-badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { describeScoring, formatScore } from "@/domain/scoring";
-import type { AssessmentNode, Attachment, Id, WorkEntry } from "@/domain/types";
-import { validateEntry } from "@/domain/validation";
+import type { Attachment, Id, WorkloadEntry } from "@/domain/types";
+import type { PersonnelWorkloadCriterion } from "@/services";
+import { validateWorkloadEntry } from "@/domain/validation";
 import { cn } from "@/lib/utils";
 import { CriterionGuide } from "./criterion-guide";
 import { EntryDetails } from "./entry-details";
@@ -14,22 +14,21 @@ import { entryTitle } from "./entry-helpers";
 import type { EntryEditor } from "./use-entry-editor";
 
 interface Props {
-  node: AssessmentNode;
+  node: PersonnelWorkloadCriterion;
   number: string;
   depth: number;
-  entries: WorkEntry[];
-  total: number;
+  entries: WorkloadEntry[];
   editable: boolean;
   showErrors: boolean;
   openEntryId: Id | null;
   editor: EntryEditor;
   onOpenEntry: (id: Id | null) => void;
-  onDeleteEntry: (entry: WorkEntry, title: string) => void;
+  onDeleteEntry: (entry: WorkloadEntry, title: string) => void;
   onPreview: (attachment: Attachment) => void;
 }
 
 /** One criterion in the staff form: its guidance and a table of the entries recorded under it. */
-export function CriterionSection({ node, number, depth, entries, total, editable, showErrors, openEntryId, editor, onOpenEntry, onDeleteEntry, onPreview }: Props) {
+export function CriterionSection({ node, number, depth, entries, editable, showErrors, openEntryId, editor, onOpenEntry, onDeleteEntry, onPreview }: Props) {
   const Heading = depth <= 1 ? "h3" : "h4";
   const canAdd = editable && node.status === "active" && (node.allowMultipleEntries || entries.length === 0);
   const add = async () => {
@@ -43,7 +42,6 @@ export function CriterionSection({ node, number, depth, entries, total, editable
         <Heading className="flex flex-wrap items-baseline gap-x-2 text-sm font-semibold">
           <span className="tabular text-muted-foreground">{number}</span>
           {node.title}
-          {node.scoring.cap !== null && <span className="text-xs font-normal text-muted-foreground">(รวมไม่เกิน {node.scoring.cap} คะแนน)</span>}
         </Heading>
         {node.description && <p className="text-xs text-muted-foreground">{node.description}</p>}
       </div>
@@ -60,15 +58,9 @@ export function CriterionSection({ node, number, depth, entries, total, editable
             {node.status === "archived" && <ToneBadge tone="neutral">เกณฑ์นี้ถูกเก็บเข้าคลังแล้ว</ToneBadge>}
           </Heading>
           <p className="text-xs text-muted-foreground">
-            {node.description ? `${node.description} · ` : ""}
-            {describeScoring(node.scoring)}
+            {node.description}
           </p>
         </div>
-        {entries.length > 0 && (
-          <p className="shrink-0 text-sm text-muted-foreground">
-            รวม <span className="tabular font-semibold text-foreground">{formatScore(total)}</span> คะแนน
-          </p>
-        )}
       </div>
       <div className="mt-2">
         <CriterionGuide node={node} />
@@ -81,8 +73,6 @@ export function CriterionSection({ node, number, depth, entries, total, editable
               <TableRow className="bg-muted/50 hover:bg-muted/50">
                 <TableHead className="w-10"><span className="sr-only">ขยาย</span></TableHead>
                 <TableHead>รายการ</TableHead>
-                <TableHead className="w-28 text-right">คะแนนที่เสนอ</TableHead>
-                <TableHead className="w-40">ผลการตรวจ</TableHead>
                 <TableHead className="w-36">ข้อมูล</TableHead>
                 {editable && <TableHead className="w-12"><span className="sr-only">ลบ</span></TableHead>}
               </TableRow>
@@ -91,8 +81,7 @@ export function CriterionSection({ node, number, depth, entries, total, editable
               {entries.map((entry, index) => {
                 const open = openEntryId === entry.id;
                 const title = entryTitle(node, entry, index);
-                const missing = validateEntry(node, entry).count;
-                const { review } = entry;
+                const missing = validateWorkloadEntry(node, entry).count;
                 return (
                   <Fragment key={entry.id}>
                     <TableRow className={cn("cursor-pointer", open && "bg-primary-soft/60 hover:bg-primary-soft/60")} onClick={() => onOpenEntry(open ? null : entry.id)}>
@@ -102,19 +91,6 @@ export function CriterionSection({ node, number, depth, entries, total, editable
                         </Button>
                       </TableCell>
                       <TableCell className="max-w-0 font-medium"><span className="block truncate">{title}</span></TableCell>
-                      <TableCell className="text-right font-medium">{formatScore(entry.proposedScore)}</TableCell>
-                      <TableCell>
-                        {review.decision === "pending" ? (
-                          <span className="text-muted-foreground">—</span>
-                        ) : (
-                          <span className="flex flex-wrap items-center gap-1.5">
-                            <DecisionBadge decision={review.decision} />
-                            {review.decision === "approved" && review.approvedScore !== null && review.approvedScore !== entry.proposedScore && (
-                              <span className="tabular text-xs text-muted-foreground">ปรับเป็น {formatScore(review.approvedScore)}</span>
-                            )}
-                          </span>
-                        )}
-                      </TableCell>
                       <TableCell>
                         {missing === 0 ? <ToneBadge tone="success">ครบถ้วน</ToneBadge> : <ToneBadge tone="warning">ขาด {missing} รายการ</ToneBadge>}
                       </TableCell>
@@ -128,14 +104,8 @@ export function CriterionSection({ node, number, depth, entries, total, editable
                     </TableRow>
                     {open && (
                       <TableRow className="hover:bg-transparent">
-                        <TableCell colSpan={editable ? 6 : 5} className="bg-card p-0">
+                        <TableCell colSpan={editable ? 4 : 3} className="bg-card p-0">
                           <div className="space-y-4 border-l-2 border-primary px-5 py-5">
-                            {review.comment && review.decision !== "pending" && (
-                              <div role="note" className={cn("flex items-start gap-2.5 rounded-md border px-3 py-2.5 text-sm", review.decision === "approved" ? "border-success/25 bg-success-soft text-success" : "border-warning/30 bg-warning-soft text-warning")}>
-                                <MessageSquareWarning className="mt-0.5 size-4 shrink-0" aria-hidden />
-                                <p><span className="font-medium">ความเห็นจากผู้ตรวจ:</span> {review.comment}</p>
-                              </div>
-                            )}
                             {editable ? (
                               <EntryForm node={node} entry={entry} showErrors={showErrors} editor={editor} onPreview={onPreview} />
                             ) : (

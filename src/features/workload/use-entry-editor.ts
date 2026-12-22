@@ -3,9 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { errorMessage, keys } from "@/app/queries";
 import type { SaveState } from "@/components/common/page";
-import { computeEntryScore } from "@/domain/scoring";
-import type { AssessmentNode, Attachment, Id, WorkEntry } from "@/domain/types";
-import { getService, type EntryPatch, type SubmissionBundle } from "@/services";
+import type { Attachment, Id, WorkloadEntry } from "@/domain/types";
+import { getService, type EntryPatch, type PersonnelWorkloadView } from "@/services";
 
 const AUTOSAVE_DELAY_MS = 700;
 
@@ -17,9 +16,11 @@ export function useEntryEditor(submissionId: Id | undefined) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const updateBundle = useCallback(
-    (change: (entries: WorkEntry[]) => WorkEntry[]) => {
+    (change: (entries: WorkloadEntry[]) => WorkloadEntry[]) => {
       if (!submissionId) return;
-      queryClient.setQueryData<SubmissionBundle>(keys.bundle(submissionId), (bundle) =>
+      queryClient.setQueryData<PersonnelWorkloadView>(
+        keys.personnelWorkload(submissionId),
+        (bundle) =>
         bundle ? { ...bundle, entries: change(bundle.entries) } : bundle,
       );
     },
@@ -40,7 +41,8 @@ export function useEntryEditor(submissionId: Id | undefined) {
     } catch (error) {
       setSaveState("error");
       toast.error(errorMessage(error));
-      if (submissionId) void queryClient.invalidateQueries({ queryKey: keys.bundle(submissionId) });
+      if (submissionId)
+        void queryClient.invalidateQueries({ queryKey: keys.personnelWorkload(submissionId) });
       return false;
     }
   }, [queryClient, submissionId]);
@@ -55,9 +57,8 @@ export function useEntryEditor(submissionId: Id | undefined) {
   }, []);
 
   const patchEntry = useCallback(
-    (entry: WorkEntry, node: AssessmentNode, patch: EntryPatch) => {
-      const merged = { ...entry, ...patch };
-      const next: WorkEntry = { ...merged, proposedScore: computeEntryScore(node.scoring, merged) };
+    (entry: WorkloadEntry, patch: Pick<EntryPatch, "values" | "note">) => {
+      const next: WorkloadEntry = { ...entry, ...patch };
       updateBundle((entries) => entries.map((e) => (e.id === entry.id ? next : e)));
       pending.current.set(entry.id, { ...pending.current.get(entry.id), ...patch });
       setSaveState("saving");

@@ -172,6 +172,67 @@ export interface EntryScoreInput {
 
 export type EntryDecision = "pending" | "approved" | "rejected" | "revision";
 
+export interface WorkloadEntry {
+  id: Id;
+  submissionId: Id;
+  nodeId: Id;
+  values: Record<Id, FieldValue>;
+  participationFacts: Record<Id, FieldValue>;
+  note: string;
+  attachments: Attachment[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const PARTICIPATION_ROLE_FACT_ID: Id = "participationRole";
+
+export interface HistoricalAttachment {
+  submissionId: Id;
+  workloadEntryId: Id;
+  attachment: Attachment;
+}
+
+export interface AssessmentRecord {
+  id: Id;
+  submissionId: Id;
+  workloadEntryId: Id;
+  cycle: number;
+  score: number | null;
+  status: EntryDecision;
+  reviewerId: Id | null;
+  assessedAt: string | null;
+  reason: string;
+  rubricVersionId: Id | null;
+  supersedesAssessmentId: Id | null;
+  origin: "legacy-v1" | "admin";
+}
+
+export type EvidenceAssessmentStatus = "pending" | "verified" | "rejected" | "revision";
+
+export interface EvidenceAssessment {
+  id: Id;
+  submissionId: Id;
+  attachmentId: Id;
+  workloadEntryId: Id;
+  cycle: number;
+  status: EvidenceAssessmentStatus;
+  reason: string;
+  reviewerId: Id | null;
+  assessedAt: string | null;
+}
+
+/** Immutable copy of V1 scoring and review fields; never used as an active score. */
+export interface LegacyAssessmentSnapshot {
+  id: Id;
+  submissionId: Id;
+  workloadEntryId: Id;
+  nodeId: Id;
+  sourceSchema: 1;
+  scoreInput: EntryScoreInput;
+  proposedScore: number;
+  review: EntryReview;
+}
+
 export interface EntryReview {
   decision: EntryDecision;
   /** Reviewer-approved score. Never replaces `proposedScore`. */

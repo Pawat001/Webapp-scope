@@ -2,22 +2,19 @@ import { useQuery } from "@tanstack/react-query";
 import { CalendarOff, ChevronDown, ChevronRight, Send } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { errorMessage, keys, useBundle, usePeriods } from "@/app/queries";
+import { errorMessage, keys, usePeriods, usePersonnelWorkloadView } from "@/app/queries";
 import { useSession } from "@/app/session";
 import { AttachmentPreviewDialog } from "@/components/common/attachment-preview";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/common/confirm-dialog";
-import { EmptyState, ErrorState, LoadingBlock, PageHeader, SaveIndicator, SectionCard, StatCard } from "@/components/common/page";
+import { EmptyState, ErrorState, LoadingBlock, PageHeader, SaveIndicator, StatCard } from "@/components/common/page";
 import { SubmissionStatusBadge } from "@/components/common/status-badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatDate, formatDateTime } from "@/domain/format";
-import { computeTotals, formatScore, grandTotal } from "@/domain/scoring";
-import type { FlatNode } from "@/domain/tree";
 import type { Attachment, Id } from "@/domain/types";
-import { validateEntry } from "@/domain/validation";
+import { validateWorkloadEntry } from "@/domain/validation";
 import { canPersonnelEdit, SUBMISSION_STATUS } from "@/domain/workflow";
-import { HistoryTimeline } from "@/features/review/history-timeline";
 import { getService } from "@/services";
 import { CriterionSection } from "./criterion-section";
 import { entryTitle, groupByNode, visibleRows } from "./entry-helpers";
@@ -41,8 +38,8 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
     queryFn: () => getService().getOrCreateSubmission(userId, periodId ?? ""),
     enabled: Boolean(userId) && Boolean(periodId) && mine.isSuccess,
   });
-  const bundleQuery = useBundle(submission.data?.id);
-  const bundle = bundleQuery.data;
+  const workloadQuery = usePersonnelWorkloadView(submission.data?.id);
+  const workload = workloadQuery.data;
   const editor = useEntryEditor(submission.data?.id);
 
   const [collapsed, setCollapsed] = useState<Set<Id>>(new Set());
@@ -53,28 +50,26 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
   const [sending, setSending] = useState(false);
 
   const model = useMemo(() => {
-    if (!bundle) return null;
-    const rows = visibleRows(bundle.nodes, bundle.entries);
-    const groups: { root: FlatNode; rows: FlatNode[] }[] = [];
+    if (!workload) return null;
+    const rows = visibleRows(workload.nodes, workload.entries);
+    const groups: Array<{ root: (typeof rows)[number]; rows: Array<(typeof rows)[number]> }> = [];
     for (const row of rows) {
       if (row.depth === 0) groups.push({ root: row, rows: [row] });
       else groups[groups.length - 1]?.rows.push(row);
     }
-    const byNode = groupByNode(bundle.entries);
-    const nodeById = new Map(bundle.nodes.map((n) => [n.id, n]));
-    const proposed = computeTotals(bundle.nodes, bundle.entries, "proposed");
-    const approved = computeTotals(bundle.nodes, bundle.entries, "approved");
-    const incomplete = bundle.entries.filter((e) => {
+    const byNode = groupByNode(workload.entries);
+    const nodeById = new Map(workload.nodes.map((n) => [n.id, n]));
+    const incomplete = workload.entries.filter((e) => {
       const node = nodeById.get(e.nodeId);
-      return node ? validateEntry(node, e).count > 0 : false;
+      return node ? validateWorkloadEntry(node, e).count > 0 : false;
     });
     const names = new Map<string, string>();
     for (const [nodeId, list] of byNode) {
       const node = nodeById.get(nodeId);
       if (node) list.forEach((e, i) => names.set(e.id, entryTitle(node, e, i)));
     }
-    return { groups, byNode, proposed, approved, incomplete, names, nodeById };
-  }, [bundle]);
+    return { groups, byNode, incomplete, names };
+  }, [workload]);
 
   if (periods.isLoading || mine.isLoading) return <LoadingBlock rows={8} />;
   if (!periodId) {
@@ -87,20 +82,20 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
       </>
     );
   }
-  const failure = submission.error ?? bundleQuery.error;
-  if (failure) return <ErrorState message={errorMessage(failure)} onRetry={() => { void submission.refetch(); void bundleQuery.refetch(); }} />;
-  if (!bundle || !model) return <LoadingBlock rows={10} />;
+  const failure = submission.error ?? workloadQuery.error;
+  if (failure) return <ErrorState message={errorMessage(failure)} onRetry={() => { void submission.refetch(); void workloadQuery.refetch(); }} />;
+  if (!workload || !model) return <LoadingBlock rows={10} />;
 
-  const { status } = bundle.submission;
-  const editable = canPersonnelEdit(status) && bundle.period.status === "open";
-  const total = bundle.entries.length;
+  const { status } = workload.submission;
+  const editable = canPersonnelEdit(status) && workload.period.status === "open";
+  const total = workload.entries.length;
   const complete = total - model.incomplete.length;
   const percent = total === 0 ? 0 : Math.round((complete / total) * 100);
-  const corrections = bundle.entries.filter((e) => e.review.decision === "revision");
+  const corrections = workload.revisionRequests;
   const decided = status === "approved" || status === "rejected";
 
   const goTo = (entryId: Id) => {
-    const entry = bundle.entries.find((e) => e.id === entryId);
+    const entry = workload.entries.find((e) => e.id === entryId);
     if (!entry) return;
     setCollapsed(new Set());
     setOpenEntryId(entryId);
@@ -122,18 +117,18 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
     }
     setConfirm({
       title: status === "revision_required" ? "ส่งแบบประเมินฉบับแก้ไข?" : "ส่งแบบประเมิน?",
-      description: `ท่านกำลังส่งภาระงาน ${total} รายการ คะแนนที่เสนอรวม ${formatScore(grandTotal(bundle.nodes, model.proposed))} คะแนน หลังส่งแล้วจะแก้ไขไม่ได้จนกว่าผู้ตรวจจะส่งกลับมาให้แก้ไข`,
+      description: `ท่านกำลังส่งข้อมูลภาระงาน ${total} รายการ หลังส่งแล้วจะแก้ไขไม่ได้จนกว่าผู้ตรวจจะส่งกลับมาให้แก้ไข`,
       confirmLabel: "ส่งแบบประเมิน",
       onConfirm: () => {
         setSending(true);
         void editor
-          .guarded(() => getService().submitSubmission(bundle.submission.id))
+          .guarded(() => getService().submitSubmission(workload.submission.id))
           .then((result) => {
             setSending(false);
             if (!result) return;
             toast.success("ส่งแบบประเมินเรียบร้อยแล้ว");
             setOpenEntryId(null);
-            void bundleQuery.refetch();
+            void workloadQuery.refetch();
             void mine.refetch();
           });
       },
@@ -144,7 +139,7 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
     <>
       <PageHeader
         title="แบบประเมินของฉัน"
-        description={`${bundle.period.name} · ${formatDate(bundle.period.startDate)} – ${formatDate(bundle.period.endDate)} · ${bundle.version.name}`}
+        description={`${workload.period.name} · ${formatDate(workload.period.startDate)} – ${formatDate(workload.period.endDate)} · ${workload.version.name}`}
         actions={
           <>
             {editable && <SaveIndicator state={editor.saveState} />}
@@ -168,7 +163,7 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
           <p className="text-xs font-medium text-muted-foreground">สถานะ</p>
           <div className="mt-1.5"><SubmissionStatusBadge status={status} /></div>
           <p className="mt-1.5 text-xs text-muted-foreground">
-            {bundle.period.status === "closed" && !decided ? "รอบการประเมินนี้ปิดแล้ว" : SUBMISSION_STATUS[status].hint}
+            {workload.period.status === "closed" && !decided ? "รอบการประเมินนี้ปิดแล้ว" : SUBMISSION_STATUS[status].hint}
           </p>
         </div>
         <div className="surface p-4">
@@ -176,18 +171,17 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
           <p className="tabular mt-1 text-2xl font-semibold tracking-tight">{complete}/{total} <span className="text-sm font-normal text-muted-foreground">รายการ</span></p>
           <Progress value={percent} className="mt-2 h-1.5" aria-label="ความครบถ้วนของข้อมูล" />
         </div>
-        <StatCard label="คะแนนที่เสนอ" value={formatScore(grandTotal(bundle.nodes, model.proposed))} hint="รวมตามเพดานคะแนนของแต่ละหมวด" tone="brand" />
-        <StatCard label="คะแนนที่ผู้ตรวจอนุมัติ" value={bundle.entries.some((e) => e.review.decision === "approved") ? formatScore(grandTotal(bundle.nodes, model.approved)) : "—"} hint={bundle.submission.submittedAt ? `ส่งเมื่อ ${formatDateTime(bundle.submission.submittedAt)}` : "ยังไม่ได้ส่ง"} />
+        <StatCard label="วันที่ส่งข้อมูล" value={workload.submission.submittedAt ? formatDateTime(workload.submission.submittedAt) : "—"} hint="บันทึกข้อมูลภาระงานและหลักฐานตามข้อเท็จจริง" />
       </div>
 
       {status === "revision_required" && corrections.length > 0 && (
         <div role="note" className="mb-4 rounded-lg border border-warning/30 bg-warning-soft px-4 py-3 text-sm text-warning">
           <p className="font-medium">ผู้ตรวจขอให้แก้ไข {corrections.length} รายการ</p>
           <ul className="mt-1 space-y-0.5">
-            {corrections.map((e) => (
-              <li key={e.id}>
-                <button type="button" className="text-left underline underline-offset-2" onClick={() => goTo(e.id)}>{model.names.get(e.id)}</button>
-                {e.review.comment && <span> — {e.review.comment}</span>}
+            {corrections.map((request) => (
+              <li key={request.entryId}>
+                <button type="button" className="text-left underline underline-offset-2" onClick={() => goTo(request.entryId)}>{model.names.get(request.entryId)}</button>
+                {request.reason && <span> — {request.reason}</span>}
               </li>
             ))}
           </ul>
@@ -212,12 +206,8 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
                     <span className="tabular mr-2 text-primary">{root.number}</span>{root.node.title}
                   </h2>
                   <span className="block text-xs text-muted-foreground">
-                    {count} รายการ{root.node.scoring.cap !== null ? ` · คะแนนรวมไม่เกิน ${root.node.scoring.cap}` : ""}
+                    {count} รายการ
                   </span>
-                </span>
-                <span className="shrink-0 text-right">
-                  <span className="tabular block text-lg font-semibold">{formatScore(model.proposed.get(root.node.id) ?? 0)}</span>
-                  <span className="block text-xs text-muted-foreground">คะแนน</span>
                 </span>
               </button>
               {open && (
@@ -229,7 +219,6 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
                       number={row.number}
                       depth={row.depth}
                       entries={model.byNode.get(row.node.id) ?? []}
-                      total={model.proposed.get(row.node.id) ?? 0}
                       editable={editable}
                       showErrors={showErrors}
                       openEntryId={openEntryId}
@@ -239,7 +228,7 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
                       onDeleteEntry={(entry, title) =>
                         setConfirm({
                           title: "ลบรายการนี้?",
-                          description: `“${title}” พร้อมไฟล์แนบทั้งหมดจะถูกลบ ไม่สามารถกู้คืนได้`,
+                          description: `“${title}” จะถูกนำออกจากแบบฟอร์ม แต่ข้อมูลและไฟล์แนบเดิมยังคงเก็บไว้ในประวัติ`,
                           confirmLabel: "ลบ",
                           destructive: true,
                           onConfirm: () => void editor.deleteEntry(entry.id),
@@ -254,11 +243,6 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
         })}
         {model.groups.length === 0 && (
           <div className="surface"><EmptyState icon={CalendarOff} title="เกณฑ์ฉบับนี้ยังไม่มีหัวข้อ" description="กรุณาติดต่อผู้ดูแลระบบ" /></div>
-        )}
-        {bundle.history.length > 0 && (
-          <SectionCard title="ประวัติการส่งและการตรวจ">
-            <HistoryTimeline events={bundle.history} entryNames={model.names} />
-          </SectionCard>
         )}
       </div>
 

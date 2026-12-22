@@ -95,11 +95,14 @@ export interface EntryIssues {
   count: number;
 }
 
-export function validateEntry(node: AssessmentNode, entry: WorkEntry): EntryIssues {
+function validateWorkloadFields(
+  node: Pick<AssessmentNode, "fields" | "evidence">,
+  entry: Pick<WorkEntry, "values" | "attachments">,
+): Pick<EntryIssues, "fields" | "evidence"> {
   const fields: Record<string, string> = {};
   const evidence: Record<string, string> = {};
   for (const field of node.fields) {
-    if (!field.visible) continue;
+    if (!field.visible || field.type === "score") continue;
     if (isFileField(field.type)) {
       if (field.required && !entry.attachments.some((a) => a.slotId === field.id)) {
         fields[field.id] = "กรุณาแนบไฟล์";
@@ -114,6 +117,24 @@ export function validateEntry(node: AssessmentNode, entry: WorkEntry): EntryIssu
       evidence[requirement.id] = "จำเป็นต้องแนบเอกสารนี้";
     }
   }
+  return { fields, evidence };
+}
+
+export function validateWorkloadEntry(
+  node: Pick<AssessmentNode, "fields" | "evidence">,
+  entry: Pick<WorkEntry, "values" | "attachments">,
+): EntryIssues {
+  const { fields, evidence } = validateWorkloadFields(node, entry);
+  return {
+    fields,
+    evidence,
+    score: null,
+    count: Object.keys(fields).length + Object.keys(evidence).length,
+  };
+}
+
+export function validateEntry(node: AssessmentNode, entry: WorkEntry): EntryIssues {
+  const { fields, evidence } = validateWorkloadFields(node, entry);
   let score: string | null = null;
   const { scoring } = node;
   if (scoring.mode === "manual") {

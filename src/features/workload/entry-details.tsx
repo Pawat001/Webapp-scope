@@ -1,4 +1,5 @@
-import type { AssessmentNode, Attachment, WorkEntry } from "@/domain/types";
+import type { AssessmentNode, Attachment, WorkEntry, WorkloadEntry } from "@/domain/types";
+import type { PersonnelWorkloadCriterion } from "@/services";
 import { dataFields, displayValue } from "./entry-helpers";
 import { FileUploader } from "./file-uploader";
 import { uploadSlots } from "./slots";
@@ -26,12 +27,13 @@ export function EntryDetails({
   entry,
   onPreview,
 }: {
-  node: AssessmentNode;
-  entry: WorkEntry;
+  node: AssessmentNode | PersonnelWorkloadCriterion;
+  entry: WorkEntry | WorkloadEntry;
   onPreview: (attachment: Attachment) => void;
 }) {
   const slots = uploadSlots(node);
-  const choice = scoreChoiceLabel(node, entry);
+  const choice =
+    "scoreInput" in entry && "scoring" in node ? scoreChoiceLabel(node, entry) : null;
   return (
     <div className="space-y-5">
       <dl className="grid gap-x-8 gap-y-3 sm:grid-cols-2">

@@ -7,17 +7,24 @@ import type { ReviewAction } from "@/domain/workflow";
 import type {
   AssessmentNode,
   AssessmentVersion,
+  AssessmentRecord,
+  AssessmentField,
   Attachment,
   AuditEvent,
   EntryDecision,
   EntryScoreInput,
+  EvidenceAssessment,
   EvaluationPeriod,
+  FieldType,
   FieldValue,
+  HistoricalAttachment,
   Id,
+  LegacyAssessmentSnapshot,
   PeriodStatus,
   ReviewEvent,
   Submission,
   User,
+  WorkloadEntry,
   WorkEntry,
 } from "@/domain/types";
 
@@ -65,6 +72,48 @@ export interface SubmissionBundle {
   history: ReviewEvent[];
 }
 
+export type PersonnelFieldType = Exclude<FieldType, "score">;
+export type PersonnelWorkloadField = Omit<AssessmentField, "type"> & {
+  type: PersonnelFieldType;
+};
+export type PersonnelWorkloadCriterion = Omit<AssessmentNode, "fields" | "scoring" | "notes"> & {
+  fields: PersonnelWorkloadField[];
+  notes: Omit<AssessmentNode["notes"], "conditions" | "remarks">;
+};
+
+export interface RevisionRequest {
+  entryId: Id;
+  reason: string;
+  requestedAt: string | null;
+  cycle: number;
+}
+
+/** Safe read model for Personnel screens; contains no assessment data. */
+export interface PersonnelWorkloadView {
+  submission: Submission;
+  period: EvaluationPeriod;
+  version: AssessmentVersion;
+  nodes: PersonnelWorkloadCriterion[];
+  entries: WorkloadEntry[];
+  revisionRequests: RevisionRequest[];
+}
+
+/** Full review read model for Admin-facing screens. */
+export interface AdminAssessmentView {
+  submission: Submission;
+  user: User;
+  period: EvaluationPeriod;
+  version: AssessmentVersion;
+  nodes: AssessmentNode[];
+  entries: WorkloadEntry[];
+  archivedEntries: WorkloadEntry[];
+  historicalAttachments: HistoricalAttachment[];
+  assessments: AssessmentRecord[];
+  evidenceAssessments: EvidenceAssessment[];
+  history: ReviewEvent[];
+  legacyHistory: LegacyAssessmentSnapshot[];
+}
+
 export interface PeriodInput {
   name: string;
   startDate: string;
@@ -72,7 +121,9 @@ export interface PeriodInput {
   versionId: Id;
 }
 
-export type NodePatch = Partial<Omit<AssessmentNode, "id" | "versionId" | "parentId" | "order" | "status">>;
+export type NodePatch = Partial<
+  Omit<AssessmentNode, "id" | "versionId" | "parentId" | "order" | "status">
+>;
 
 export interface EntryPatch {
   values?: Record<Id, FieldValue>;
@@ -99,7 +150,11 @@ export interface AssessmentService {
 
   // Criteria versions
   listVersions(): Promise<VersionSummary[]>;
-  createVersion(input: { name: string; note: string; basedOnVersionId: Id | null }): Promise<AssessmentVersion>;
+  createVersion(input: {
+    name: string;
+    note: string;
+    basedOnVersionId: Id | null;
+  }): Promise<AssessmentVersion>;
   updateVersion(id: Id, input: { name: string; note: string }): Promise<AssessmentVersion>;
   deleteVersion(id: Id): Promise<void>;
 
@@ -107,7 +162,10 @@ export interface AssessmentService {
   listNodes(versionId: Id): Promise<AssessmentNode[]>;
   /** Number of workload entries recorded against each criterion of the version. */
   getNodeUsage(versionId: Id): Promise<Record<Id, number>>;
-  createNode(versionId: Id, input: { parentId: Id | null; title: string }): Promise<{ nodes: AssessmentNode[]; createdId: Id }>;
+  createNode(
+    versionId: Id,
+    input: { parentId: Id | null; title: string },
+  ): Promise<{ nodes: AssessmentNode[]; createdId: Id }>;
   updateNode(id: Id, patch: NodePatch): Promise<AssessmentNode>;
   moveNode(id: Id, parentId: Id | null, index: number): Promise<AssessmentNode[]>;
   duplicateNode(id: Id): Promise<{ nodes: AssessmentNode[]; createdId: Id }>;
@@ -117,21 +175,29 @@ export interface AssessmentService {
 
   // Submissions
   listSubmissionSummaries(periodId: Id): Promise<SubmissionSummary[]>;
+  /** @deprecated Transitional Admin-only combined model; use the role-specific views for new code. */
   getSubmissionBundle(id: Id): Promise<SubmissionBundle>;
+  getPersonnelWorkloadView(id: Id): Promise<PersonnelWorkloadView>;
+  getAdminAssessmentView(id: Id): Promise<AdminAssessmentView>;
   /** Returns the staff member's assessment for the round, creating a draft when none exists. */
   getOrCreateSubmission(userId: Id, periodId: Id): Promise<Submission>;
   listMySubmissions(userId: Id): Promise<Submission[]>;
   submitSubmission(id: Id): Promise<Submission>;
 
   // Workload entries
-  createEntry(submissionId: Id, nodeId: Id): Promise<WorkEntry>;
-  updateEntry(id: Id, patch: EntryPatch): Promise<WorkEntry>;
+  createEntry(submissionId: Id, nodeId: Id): Promise<WorkloadEntry>;
+  updateEntry(id: Id, patch: EntryPatch): Promise<WorkloadEntry>;
   deleteEntry(id: Id): Promise<void>;
 
   // Attachments
-  addAttachment(entryId: Id, slotId: Id, file: File, onProgress?: (percent: number) => void): Promise<WorkEntry>;
-  updateAttachment(entryId: Id, attachmentId: Id, description: string): Promise<WorkEntry>;
-  removeAttachment(entryId: Id, attachmentId: Id): Promise<WorkEntry>;
+  addAttachment(
+    entryId: Id,
+    slotId: Id,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ): Promise<WorkloadEntry>;
+  updateAttachment(entryId: Id, attachmentId: Id, description: string): Promise<WorkloadEntry>;
+  removeAttachment(entryId: Id, attachmentId: Id): Promise<WorkloadEntry>;
   /** A URL the browser can open to preview the file, or null when it is unavailable. */
   getAttachmentUrl(attachment: Attachment): Promise<string | null>;
 

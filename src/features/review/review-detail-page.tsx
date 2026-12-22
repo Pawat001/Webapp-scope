@@ -104,7 +104,7 @@ export function ReviewDetailPage({ submissionId }: { submissionId: Id }) {
       />
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="คะแนนที่บุคลากรเสนอ" value={formatScore(grandTotal(bundle.nodes, model.proposed))} hint="ค่าที่ส่งมา ไม่เปลี่ยนตามการตรวจ" />
+        <StatCard label="คะแนนตั้งต้น" value={formatScore(grandTotal(bundle.nodes, model.proposed))} hint="ค่าที่ส่งมา ไม่เปลี่ยนตามการตรวจ" />
         <StatCard label="คะแนนที่ผู้ตรวจอนุมัติ" value={formatScore(grandTotal(bundle.nodes, model.approved))} hint="นับเฉพาะรายการที่อนุมัติแล้ว" tone="brand" />
         <StatCard label="รายการที่ยังไม่ตรวจ" value={`${pending}/${bundle.entries.length}`} hint={pending === 0 ? "ตรวจครบทุกรายการแล้ว" : "ต้องตรวจให้ครบก่อนอนุมัติ"} />
         <StatCard label="ส่งเมื่อ" value={<span className="text-base">{formatDateTime(submission.submittedAt)}</span>} />
@@ -118,7 +118,7 @@ export function ReviewDetailPage({ submissionId }: { submissionId: Id }) {
                 <TableHead className="w-10"><span className="sr-only">ขยาย</span></TableHead>
                 <TableHead>เกณฑ์ / รายการ</TableHead>
                 <TableHead className="w-24 text-right">หลักฐาน</TableHead>
-                <TableHead className="w-28 text-right">คะแนนที่เสนอ</TableHead>
+                <TableHead className="w-28 text-right">คะแนนตั้งต้น</TableHead>
                 <TableHead className="w-28 text-right">คะแนนที่อนุมัติ</TableHead>
                 <TableHead className="w-36">ผลการตรวจ</TableHead>
               </TableRow>

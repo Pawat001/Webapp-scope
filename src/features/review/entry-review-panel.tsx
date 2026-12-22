@@ -47,7 +47,7 @@ export function EntryReviewPanel({ entry, canReview, busy, onDecide }: Props) {
       <p className="text-sm font-semibold">ผลการตรวจของผู้ตรวจ</p>
       <div className="mt-3 grid gap-4 sm:grid-cols-[9rem_10rem_minmax(0,1fr)]">
         <div>
-          <p className="text-xs font-medium text-muted-foreground">คะแนนที่บุคลากรเสนอ</p>
+          <p className="text-xs font-medium text-muted-foreground">คะแนนตั้งต้น</p>
           <p className="tabular mt-1 text-2xl font-semibold">{formatScore(entry.proposedScore)}</p>
         </div>
         <FormField label="คะแนนที่อนุมัติ" help={adjusted ? "ต่างจากคะแนนที่เสนอ" : undefined}>

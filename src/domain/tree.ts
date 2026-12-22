@@ -9,16 +9,18 @@ export interface FlatNode {
   hasChildren: boolean;
 }
 
-export function sortedChildren(nodes: AssessmentNode[], parentId: Id | null): AssessmentNode[] {
+type TreeNode = Pick<AssessmentNode, "id" | "parentId" | "order" | "status">;
+
+export function sortedChildren<T extends TreeNode>(nodes: T[], parentId: Id | null): T[] {
   return nodes.filter((n) => n.parentId === parentId).sort((a, b) => a.order - b.order);
 }
 
-export function flattenTree(
-  nodes: AssessmentNode[],
+export function flattenTree<T extends TreeNode>(
+  nodes: T[],
   options: { includeArchived?: boolean } = {},
-): FlatNode[] {
+): Array<Omit<FlatNode, "node"> & { node: T }> {
   const includeArchived = options.includeArchived ?? false;
-  const byParent = new Map<Id | null, AssessmentNode[]>();
+  const byParent = new Map<Id | null, T[]>();
   for (const n of nodes) {
     const list = byParent.get(n.parentId) ?? [];
     list.push(n);
@@ -26,7 +28,7 @@ export function flattenTree(
   }
   for (const list of byParent.values()) list.sort((a, b) => a.order - b.order);
 
-  const out: FlatNode[] = [];
+  const out: Array<Omit<FlatNode, "node"> & { node: T }> = [];
   const walk = (parentId: Id | null, depth: number, prefix: string) => {
     let index = 0;
     for (const node of byParent.get(parentId) ?? []) {

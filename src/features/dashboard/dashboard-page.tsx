@@ -9,7 +9,14 @@ import {
   ListTree,
   Users,
 } from "lucide-react";
-import { errorMessage, keys, useAudit, useBundle, usePeriods, useSummaries } from "@/app/queries";
+import {
+  errorMessage,
+  keys,
+  useAudit,
+  usePeriods,
+  usePersonnelWorkloadView,
+  useSummaries,
+} from "@/app/queries";
 import { useSession } from "@/app/session";
 import {
   EmptyState,
@@ -31,7 +38,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatDate, fromNow } from "@/domain/format";
-import { computeTotals, formatScore, grandTotal } from "@/domain/scoring";
+import { formatScore } from "@/domain/scoring";
 import type { EvaluationPeriod, SubmissionStatus } from "@/domain/types";
 import { SUBMISSION_STATUS } from "@/domain/workflow";
 import { getService } from "@/services";
@@ -265,16 +272,10 @@ function PersonnelOverview({
     enabled: Boolean(userId),
   });
   const current = mine.data?.find((s) => s.periodId === period?.id);
-  const bundle = useBundle(current?.id);
-  if (mine.isLoading || (current && bundle.isLoading)) return <LoadingBlock rows={6} />;
+  const workload = usePersonnelWorkloadView(current?.id);
+  if (mine.isLoading || (current && workload.isLoading)) return <LoadingBlock rows={6} />;
 
-  const data = bundle.data;
-  const proposed = data
-    ? grandTotal(data.nodes, computeTotals(data.nodes, data.entries, "proposed"))
-    : 0;
-  const approved = data
-    ? grandTotal(data.nodes, computeTotals(data.nodes, data.entries, "approved"))
-    : 0;
+  const data = workload.data;
   const past = (mine.data ?? []).filter((s) => s.periodId !== period?.id);
   const status = current?.status;
 
@@ -298,14 +299,10 @@ function PersonnelOverview({
             </p>
           </div>
           <StatCard label="รายการภาระงาน" value={data?.entries.length ?? 0} hint="ที่บันทึกไว้ในรอบนี้" />
-          <StatCard label="คะแนนที่เสนอ" value={formatScore(proposed)} tone="brand" />
           <StatCard
-            label="คะแนนที่ผู้ตรวจอนุมัติ"
-            value={
-              data?.entries.some((e) => e.review.decision === "approved")
-                ? formatScore(approved)
-                : "—"
-            }
+            label="วันที่ส่งข้อมูล"
+            value={data?.submission.submittedAt ? formatDate(data.submission.submittedAt) : "—"}
+            hint="วันที่ส่งแบบประเมินล่าสุด"
           />
         </div>
       )}
@@ -318,7 +315,7 @@ function PersonnelOverview({
                 ? "กรอกภาระงานและแนบหลักฐานให้ครบ แล้วกดส่งแบบประเมิน"
                 : status === "revision_required"
                   ? "ผู้ตรวจขอให้แก้ไขบางรายการ"
-                  : "ดูแบบประเมินและผลการตรวจของท่าน"}
+                  : "ติดตามสถานะแบบประเมินของท่าน"}
           </p>
           <p className="text-sm text-muted-foreground">แบบฟอร์มสร้างจากเกณฑ์ที่ผู้ดูแลระบบกำหนดสำหรับรอบนี้</p>
         </div>

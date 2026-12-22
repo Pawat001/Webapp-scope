@@ -1,0 +1,463 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import type { MockDb, MockDbV1 } from "@/services/mock/migrations";
+import { migrateMockDb, MockDbMigrationError } from "@/services/mock/migrations";
+import { buildSeed } from "@/services/mock/seed";
+import { createMockService, MOCK_DB_KEY } from "@/services/mock/mock-service";
+import { memoryFileStore, memoryKeyValueStore } from "@/services/mock/stores";
+
+const frozenV1Fixture: MockDbV1 = {
+  schema: 1,
+  users: [
+    {
+      id: "legacy-person",
+      name: "Legacy Person",
+      email: "legacy-person@example.test",
+      role: "personnel",
+      department: "Faculty",
+      position: "Lecturer",
+    },
+    {
+      id: "u_rev",
+      name: "Legacy Reviewer",
+      email: "reviewer@example.test",
+      role: "reviewer",
+      department: "Office",
+      position: "Reviewer",
+    },
+  ],
+  periods: [
+    {
+      id: "legacy-period",
+      name: "Legacy Round",
+      startDate: "2025-01-01",
+      endDate: "2025-12-31",
+      status: "closed",
+      versionId: "legacy-version",
+    },
+  ],
+  versions: [
+    {
+      id: "legacy-version",
+      name: "Legacy Criteria",
+      note: "",
+      createdAt: "2025-01-01T00:00:00.000Z",
+      basedOnVersionId: null,
+    },
+  ],
+  nodes: [
+    {
+      id: "legacy-node",
+      versionId: "legacy-version",
+      parentId: null,
+      order: 0,
+      title: "Legacy Work",
+      description: "",
+      status: "active",
+      acceptsEntries: true,
+      allowMultipleEntries: true,
+      fields: [],
+      scoring: {
+        mode: "contributor",
+        min: 0,
+        max: 0,
+        options: [],
+        mainScore: 2,
+        coScore: 1,
+        sourceFieldId: null,
+        ranges: [],
+        multiplierFieldId: null,
+        cap: null,
+        conditions: "",
+      },
+      evidence: [],
+      evidenceInstructions: "",
+      notes: {
+        instructions: "",
+        notes: "",
+        conditions: "",
+        validity: "",
+        remarks: "",
+        explanation: "",
+      },
+    },
+  ],
+  submissions: [
+    {
+      id: "legacy-submission",
+      periodId: "legacy-period",
+      versionId: "legacy-version",
+      userId: "legacy-person",
+      status: "approved",
+      submittedAt: "2025-06-01T00:00:00.000Z",
+      updatedAt: "2025-06-02T00:00:00.000Z",
+    },
+  ],
+  entries: [
+    {
+      id: "legacy-entry",
+      submissionId: "legacy-submission",
+      nodeId: "legacy-node",
+      values: {},
+      scoreInput: { optionId: null, contributorRole: "co", manual: null },
+      proposedScore: 7,
+      note: "Original factual note",
+      attachments: [
+        {
+          id: "legacy-attachment",
+          slotId: "legacy-evidence",
+          name: "legacy-proof.pdf",
+          size: 12,
+          mime: "application/pdf",
+          description: "Original proof",
+          inlineUrl: null,
+          uploadedAt: "2025-05-01T00:00:00.000Z",
+        },
+      ],
+      review: {
+        decision: "approved",
+        approvedScore: 1,
+        comment: "Verified by legacy reviewer",
+        reviewerId: "u_rev",
+        decidedAt: "2025-06-02T00:00:00.000Z",
+      },
+      createdAt: "2025-05-01T00:00:00.000Z",
+      updatedAt: "2025-06-02T00:00:00.000Z",
+    },
+  ],
+  reviewEvents: [
+    {
+      id: "legacy-review-event",
+      submissionId: "legacy-submission",
+      entryId: "legacy-entry",
+      actorId: "u_rev",
+      kind: "entry_decision",
+      fromStatus: null,
+      toStatus: null,
+      decision: "approved",
+      previousScore: null,
+      newScore: 1,
+      comment: "Verified by legacy reviewer",
+      at: "2025-06-02T00:00:00.000Z",
+    },
+  ],
+  auditEvents: [
+    {
+      id: "legacy-audit-event",
+      actorId: "u_rev",
+      area: "review",
+      message: "Legacy approval recorded",
+      at: "2025-06-02T00:00:00.000Z",
+    },
+  ],
+};
+
+function legacyDb(db: MockDb): MockDbV1 {
+  const states = new Map(db.legacyEntryStates.map((state) => [state.workloadEntryId, state]));
+  return {
+    schema: 1,
+    users: db.users.map((user) => ({
+      ...user,
+      role: user.id === "u_rev" ? "reviewer" : user.role,
+    })),
+    periods: structuredClone(db.periods),
+    versions: structuredClone(db.versions),
+    nodes: structuredClone(db.nodes),
+    submissions: structuredClone(db.submissions),
+    entries: db.workloadEntries.map((entry) => {
+      const state = states.get(entry.id);
+      if (!state) throw new Error(`Missing legacy entry state for ${entry.id}`);
+      return {
+        id: entry.id,
+        submissionId: entry.submissionId,
+        nodeId: entry.nodeId,
+        values: structuredClone(entry.values),
+        scoreInput: structuredClone(state.scoreInput),
+        proposedScore: state.proposedScore,
+        note: entry.note,
+        attachments: structuredClone(entry.attachments),
+        review: structuredClone(state.review),
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+      };
+    }),
+    reviewEvents: structuredClone(db.reviewEvents),
+    auditEvents: structuredClone(db.auditEvents),
+  };
+}
+
+describe("V1 to V2 mock database migration", () => {
+  let source: MockDb;
+  let v1: MockDbV1;
+
+  beforeEach(() => {
+    source = buildSeed(1);
+    v1 = legacyDb(source);
+  });
+
+  it("preserves workload, score snapshots, review actors, audit history, and attachment references", () => {
+    const migrated = migrateMockDb(v1);
+    const sourceEntry = source.workloadEntries.find((entry) => entry.attachments.length > 0);
+    if (!sourceEntry) throw new Error("seed has no attachment");
+
+    const legacyEntry = v1.entries.find((entry) => entry.id === sourceEntry.id);
+    const workloadEntry = migrated.workloadEntries.find((entry) => entry.id === sourceEntry.id);
+    const snapshot = migrated.legacyAssessmentSnapshots.find(
+      (item) => item.workloadEntryId === sourceEntry.id,
+    );
+    expect(workloadEntry).toMatchObject({
+      values: sourceEntry.values,
+      note: sourceEntry.note,
+      attachments: sourceEntry.attachments,
+    });
+    expect(snapshot).toMatchObject({
+      scoreInput: legacyEntry?.scoreInput,
+      proposedScore: legacyEntry?.proposedScore,
+      review: legacyEntry?.review,
+    });
+    expect(migrated.reviewEvents).toEqual(v1.reviewEvents);
+    expect(migrated.auditEvents).toEqual(v1.auditEvents);
+    expect(migrated.users.find((user) => user.id === "u_rev")?.role).toBe("admin");
+    expect(migrated.users.find((user) => user.id === "u_p1")?.role).toBe("personnel");
+    expect(migrated.periods).toEqual(v1.periods);
+  });
+
+  it("is idempotent when an already-migrated database is loaded again", () => {
+    const migrated = migrateMockDb(v1);
+    expect(migrateMockDb(migrated)).toEqual(migrated);
+  });
+
+  it("migrates the frozen pre-Phase-2.1 fixture and preserves contributorRole as a fact", () => {
+    const migrated = migrateMockDb(frozenV1Fixture);
+    const workloadEntry = migrated.workloadEntries.find((entry) => entry.id === "legacy-entry");
+    const snapshot = migrated.legacyAssessmentSnapshots.find(
+      (item) => item.workloadEntryId === "legacy-entry",
+    );
+    expect(workloadEntry?.participationFacts).toEqual({ participationRole: "co" });
+    expect(workloadEntry?.attachments[0]?.id).toBe("legacy-attachment");
+    expect(snapshot?.scoreInput.contributorRole).toBe("co");
+    expect(snapshot?.proposedScore).toBe(7);
+    expect(snapshot?.review.reviewerId).toBe("u_rev");
+    expect(
+      migrated.assessments.find((assessment) => assessment.workloadEntryId === "legacy-entry")
+        ?.score,
+    ).toBe(1);
+    expect(migrated.users.find((user) => user.id === "u_rev")?.role).toBe("admin");
+    expect(migrated.reviewEvents[0]?.actorId).toBe("u_rev");
+    expect(migrated.auditEvents[0]?.actorId).toBe("u_rev");
+  });
+
+  it("exposes the migrated participation role in the Personnel read model only as factual data", async () => {
+    const kv = memoryKeyValueStore();
+    kv.set(MOCK_DB_KEY, JSON.stringify(frozenV1Fixture));
+    const service = createMockService({
+      kv,
+      files: memoryFileStore(),
+      getActorId: () => "legacy-person",
+    });
+    const view = await service.getPersonnelWorkloadView("legacy-submission");
+    expect(view.entries[0]?.participationFacts).toEqual({ participationRole: "co" });
+    expect(view.entries[0]).not.toHaveProperty("proposedScore");
+    expect(view.entries[0]).not.toHaveProperty("scoreInput");
+    expect(view.entries[0]).not.toHaveProperty("review");
+    expect(view).not.toHaveProperty("assessments");
+    expect(view).not.toHaveProperty("history");
+  });
+
+  it("upgrades earlier V2 records with empty archive collections without changing history", () => {
+    const earlierV2 = migrateMockDb(frozenV1Fixture);
+    const snapshot = structuredClone(earlierV2.legacyAssessmentSnapshots);
+    const compatible = structuredClone(earlierV2) as unknown as Record<string, unknown>;
+    delete compatible["archivedWorkloadEntries"];
+    delete compatible["archivedAttachments"];
+    const upgraded = migrateMockDb(compatible);
+    expect(upgraded.archivedWorkloadEntries).toEqual([]);
+    expect(upgraded.archivedAttachments).toEqual([]);
+    expect(upgraded.legacyAssessmentSnapshots).toEqual(snapshot);
+  });
+
+  it("rejects structurally invalid V1 data without normalizing it", () => {
+    const invalid = structuredClone(frozenV1Fixture) as unknown as {
+      schema: number;
+      entries: Array<Record<string, unknown>>;
+    };
+    delete invalid.entries[0]?.["scoreInput"];
+    expect(() => migrateMockDb(invalid)).toThrow(MockDbMigrationError);
+  });
+
+  it("rejects evidence assessments with broken references or invalid cycles", () => {
+    const valid = migrateMockDb(frozenV1Fixture);
+    const makeWithEvidence = (): MockDb => {
+      const db = structuredClone(valid);
+      db.evidenceAssessments = [
+        {
+          id: "evidence-assessment",
+          submissionId: "legacy-submission",
+          workloadEntryId: "legacy-entry",
+          attachmentId: "legacy-attachment",
+          cycle: 1,
+          status: "verified",
+          reason: "",
+          reviewerId: "u_rev",
+          assessedAt: "2025-06-02T00:00:00.000Z",
+        },
+      ];
+      return db;
+    };
+
+    const missingSubmission = makeWithEvidence();
+    missingSubmission.evidenceAssessments[0]!.submissionId = "missing-submission";
+    expect(() => migrateMockDb(missingSubmission)).toThrow(MockDbMigrationError);
+
+    const missingEntry = makeWithEvidence();
+    missingEntry.evidenceAssessments[0]!.workloadEntryId = "missing-entry";
+    expect(() => migrateMockDb(missingEntry)).toThrow(MockDbMigrationError);
+
+    const missingAttachment = makeWithEvidence();
+    missingAttachment.evidenceAssessments[0]!.attachmentId = "missing-attachment";
+    expect(() => migrateMockDb(missingAttachment)).toThrow(MockDbMigrationError);
+
+    const mismatchedEntry = makeWithEvidence();
+    const originalEntry = mismatchedEntry.workloadEntries[0];
+    if (!originalEntry) throw new Error("fixture entry missing");
+    mismatchedEntry.workloadEntries.push({
+      ...structuredClone(originalEntry),
+      id: "other-entry",
+      attachments: [],
+    });
+    mismatchedEntry.evidenceAssessments[0]!.workloadEntryId = "other-entry";
+    expect(() => migrateMockDb(mismatchedEntry)).toThrow(MockDbMigrationError);
+
+    const otherSubmission = makeWithEvidence();
+    otherSubmission.submissions.push({
+      ...otherSubmission.submissions[0]!,
+      id: "other-submission",
+    });
+    otherSubmission.evidenceAssessments[0]!.submissionId = "other-submission";
+    expect(() => migrateMockDb(otherSubmission)).toThrow(MockDbMigrationError);
+
+    for (const cycle of [0, -1, 1.5]) {
+      const invalidCycle = makeWithEvidence();
+      invalidCycle.evidenceAssessments[0]!.cycle = cycle;
+      expect(() => migrateMockDb(invalidCycle)).toThrow(MockDbMigrationError);
+    }
+  });
+
+  it("does not overwrite malformed persisted data with seed data", async () => {
+    const kv = memoryKeyValueStore();
+    const raw = "{not valid json";
+    kv.set(MOCK_DB_KEY, raw);
+    const service = createMockService({
+      kv,
+      files: memoryFileStore(),
+      getActorId: () => "u_admin",
+    });
+
+    await expect(service.listPeriods()).rejects.toMatchObject({ name: "MockDbMigrationError" });
+    expect(kv.get(MOCK_DB_KEY)).toBe(raw);
+  });
+
+  it("preserves structurally invalid V1 LocalStorage data", async () => {
+    const invalid = structuredClone(frozenV1Fixture) as unknown as {
+      entries: Array<Record<string, unknown>>;
+    };
+    delete invalid.entries[0]?.["scoreInput"];
+    const kv = memoryKeyValueStore();
+    const raw = JSON.stringify(invalid);
+    kv.set(MOCK_DB_KEY, raw);
+    const service = createMockService({
+      kv,
+      files: memoryFileStore(),
+      getActorId: () => "u_rev",
+    });
+    await expect(service.listPeriods()).rejects.toMatchObject({ name: "MockDbMigrationError" });
+    expect(kv.get(MOCK_DB_KEY)).toBe(raw);
+  });
+
+  it("keeps the original V1 LocalStorage value when writing migrated data fails", async () => {
+    const storage = memoryKeyValueStore();
+    const raw = JSON.stringify(frozenV1Fixture);
+    storage.set(MOCK_DB_KEY, raw);
+    const kv = {
+      get: (key: string) => storage.get(key),
+      set: () => {
+        throw new Error("simulated storage write failure");
+      },
+      remove: (key: string) => storage.remove(key),
+    };
+    const service = createMockService({
+      kv,
+      files: memoryFileStore(),
+      getActorId: () => "u_rev",
+    });
+    await expect(service.listPeriods()).rejects.toMatchObject({ name: "MockDbMigrationError" });
+    expect(storage.get(MOCK_DB_KEY)).toBe(raw);
+  });
+
+  it("persists a validated V2 database when loading legacy records", async () => {
+    const kv = memoryKeyValueStore();
+    const files = memoryFileStore();
+    kv.set(MOCK_DB_KEY, JSON.stringify(v1));
+    const attachmentId = v1.entries.find((entry) => entry.attachments.length > 0)?.attachments[0]
+      ?.id;
+    if (!attachmentId) throw new Error("seed has no attachment");
+    const attachmentBlob = new Blob(["existing attachment"]);
+    await files.put(attachmentId, attachmentBlob);
+    const service = createMockService({
+      kv,
+      files,
+      getActorId: () => "u_admin",
+    });
+
+    await service.listPeriods();
+    const persisted = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
+    expect(persisted.schema).toBe(2);
+    expect(persisted.workloadEntries).toHaveLength(v1.entries.length);
+    expect(persisted.legacyAssessmentSnapshots).toHaveLength(v1.entries.length);
+    expect(persisted.auditEvents).toEqual(v1.auditEvents);
+    expect(await files.get(attachmentId)).toBe(attachmentBlob);
+  });
+
+  it("returns separate Personnel and Admin read models", async () => {
+    let actorId: string | null = "u_admin";
+    const service = createMockService({
+      kv: memoryKeyValueStore(),
+      files: memoryFileStore(),
+      getActorId: () => actorId,
+    });
+
+    await expect(service.getPersonnelWorkloadView("sub_p1")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    actorId = "u_p1";
+    const personnel = await service.getPersonnelWorkloadView("sub_p1");
+    expect(personnel.entries[0]).not.toHaveProperty("proposedScore");
+    expect(personnel.entries[0]).not.toHaveProperty("scoreInput");
+    expect(personnel.entries[0]).not.toHaveProperty("review");
+    expect(personnel).not.toHaveProperty("assessments");
+    expect(personnel).not.toHaveProperty("evidenceAssessments");
+    expect(personnel).not.toHaveProperty("history");
+    expect(personnel.nodes.every((node) => !("conditions" in node.notes))).toBe(true);
+    expect(personnel.nodes.every((node) => !("remarks" in node.notes))).toBe(true);
+    expect(personnel.nodes.every((node) => !("scoring" in node))).toBe(true);
+    await expect(service.getPersonnelWorkloadView("sub_p2")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    await expect(service.getAdminAssessmentView("sub_p2")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+
+    actorId = "u_admin";
+    const admin = await service.getAdminAssessmentView("sub_p2");
+    expect(admin).toHaveProperty("assessments");
+    expect(admin).toHaveProperty("evidenceAssessments");
+    expect(admin).toHaveProperty("legacyHistory");
+
+    actorId = null;
+    await expect(service.getPersonnelWorkloadView("sub_p1")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    await expect(service.getAdminAssessmentView("sub_p2")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+  });
+});

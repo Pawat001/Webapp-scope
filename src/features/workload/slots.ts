@@ -3,7 +3,7 @@ import { fileRuleForField, isFileField } from "@/domain/validation";
 import type { UploadSlot } from "./file-uploader";
 
 /** Every place files can be attached on a criterion: evidence documents first, then file-type fields. */
-export function uploadSlots(node: AssessmentNode): UploadSlot[] {
+export function uploadSlots(node: Pick<AssessmentNode, "evidence" | "fields">): UploadSlot[] {
   const evidence = node.evidence.map((e) => ({
     id: e.id, label: e.label, description: e.description, required: e.required, multiple: e.multiple, accept: e.accept, maxSizeMb: e.maxSizeMb,
   }));

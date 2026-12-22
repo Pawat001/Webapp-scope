@@ -21,18 +21,7 @@ import type {
   User,
   WorkEntry,
 } from "@/domain/types";
-
-export interface MockDb {
-  schema: 1;
-  users: User[];
-  periods: EvaluationPeriod[];
-  versions: AssessmentVersion[];
-  nodes: AssessmentNode[];
-  submissions: Submission[];
-  entries: WorkEntry[];
-  reviewEvents: ReviewEvent[];
-  auditEvents: AuditEvent[];
-}
+import { migrateMockDb, type MockDb, type MockDbV1 } from "./migrations";
 
 const V1 = "ver_2569";
 const V2 = "ver_2570";
@@ -373,7 +362,7 @@ function sampleImage(title: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-export function buildSeed(now: number = Date.now()): MockDb {
+function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
   const ago = (hours: number) => new Date(now - hours * 3600_000).toISOString();
 
   const users: User[] = [
@@ -875,4 +864,8 @@ export function buildSeed(now: number = Date.now()): MockDb {
     reviewEvents,
     auditEvents,
   };
+}
+
+export function buildSeed(now: number = Date.now()): MockDb {
+  return migrateMockDb(buildLegacySeedV1(now));
 }

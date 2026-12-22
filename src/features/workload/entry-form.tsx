@@ -1,7 +1,8 @@
 import { FormField } from "@/components/common/form-field";
 import { Textarea } from "@/components/ui/textarea";
-import type { AssessmentNode, Attachment, WorkEntry } from "@/domain/types";
-import { validateEntry } from "@/domain/validation";
+import type { Attachment, WorkloadEntry } from "@/domain/types";
+import type { PersonnelWorkloadCriterion } from "@/services";
+import { validateWorkloadEntry } from "@/domain/validation";
 import { DynamicField } from "./dynamic-field";
 import { dataFields } from "./entry-helpers";
 import { FileUploader } from "./file-uploader";
@@ -9,8 +10,8 @@ import { uploadSlots } from "./slots";
 import type { EntryEditor } from "./use-entry-editor";
 
 interface Props {
-  node: AssessmentNode;
-  entry: WorkEntry;
+  node: PersonnelWorkloadCriterion;
+  entry: WorkloadEntry;
   showErrors: boolean;
   editor: EntryEditor;
   onPreview: (attachment: Attachment) => void;
@@ -18,7 +19,7 @@ interface Props {
 
 /** Editable form for one workload entry, generated from the criterion's configuration. */
 export function EntryForm({ node, entry, showErrors, editor, onPreview }: Props) {
-  const issues = validateEntry(node, entry);
+  const issues = validateWorkloadEntry(node, entry);
   const slots = uploadSlots(node);
   const fields = dataFields(node);
   return (
@@ -32,7 +33,7 @@ export function EntryForm({ node, entry, showErrors, editor, onPreview }: Props)
               value={entry.values[field.id]}
               error={showErrors ? issues.fields[field.id] : null}
               onChange={(value) =>
-                editor.patchEntry(entry, node, { values: { ...entry.values, [field.id]: value } })
+                editor.patchEntry(entry, { values: { ...entry.values, [field.id]: value } })
               }
             />
           ))}
@@ -67,7 +68,7 @@ export function EntryForm({ node, entry, showErrors, editor, onPreview }: Props)
             {...c}
             rows={2}
             value={entry.note}
-            onChange={(e) => editor.patchEntry(entry, node, { note: e.target.value })}
+            onChange={(e) => editor.patchEntry(entry, { note: e.target.value })}
           />
         )}
       </FormField>
