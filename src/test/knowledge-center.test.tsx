@@ -1,0 +1,310 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRoute,
+  createRootRouteWithContext,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getAuthService, getService, resetPrototypeData } from "@/services";
+import type { KnowledgeAttachment, KnowledgeRichTextDocument } from "@/domain/knowledge";
+import { AppShell } from "@/app/app-shell";
+import { KnowledgeArticlePage } from "@/features/knowledge-center/knowledge-article-page";
+import { KnowledgePage } from "@/features/knowledge-center/knowledge-page";
+
+vi.setConfig({ testTimeout: 15_000 });
+
+const testRootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  component: () => {
+    const { queryClient } = testRootRoute.useRouteContext();
+    return (
+      <QueryClientProvider client={queryClient}>
+        <AppShell>
+          <Outlet />
+        </AppShell>
+      </QueryClientProvider>
+    );
+  },
+});
+
+function TestArticleRoute() {
+  const { articleId } = testArticleRoute.useParams();
+  return <KnowledgeArticlePage articleId={articleId} />;
+}
+
+const testLandingRoute = createRoute({
+  getParentRoute: () => testRootRoute,
+  path: "/knowledge",
+  component: KnowledgePage,
+});
+const testArticleRoute = createRoute({
+  getParentRoute: () => testRootRoute,
+  path: "/knowledge/$articleId",
+  component: TestArticleRoute,
+});
+const testRouteTree = testRootRoute.addChildren([testLandingRoute, testArticleRoute]);
+
+function renderApp(path = "/knowledge") {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const router = createRouter({
+    routeTree: testRouteTree,
+    context: { queryClient },
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+  return { ...render(<RouterProvider router={router} />), router };
+}
+
+function installLocalStorage() {
+  const values = new Map<string, string>();
+  const storage: Storage = {
+    get length() {
+      return values.size;
+    },
+    clear: () => values.clear(),
+    getItem: (key) => values.get(key) ?? null,
+    key: (index) => [...values.keys()][index] ?? null,
+    removeItem: (key) => void values.delete(key),
+    setItem: (key, value) => void values.set(key, String(value)),
+  };
+  Object.defineProperty(window, "localStorage", { configurable: true, value: storage });
+}
+
+async function signIn(username: "admin" | "personnel1") {
+  await getAuthService().signIn({
+    username,
+    password: username === "admin" ? "admin123" : "personnel123",
+  });
+}
+
+async function seedCategoryAndArticle(
+  status: "draft" | "published" | "archived",
+  richTextContent?: KnowledgeRichTextDocument,
+) {
+  const category = await getService().createCategory({
+    name: "คู่มือ",
+    description: "คู่มือสำหรับบุคลากร",
+    sortOrder: 0,
+  });
+  const article = await getService().createArticle({
+    title: `บทความ ${status}`,
+    type: "guide",
+    categoryId: category.id,
+    richTextContent: richTextContent ?? {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "เนื้อหาที่เผยแพร่" }] }],
+    },
+    isFeatured: false,
+  });
+  if (status === "published") await getService().publishArticle(article.id);
+  if (status === "archived") await getService().archiveArticle(article.id);
+  return { category, article };
+}
+
+beforeEach(async () => {
+  installLocalStorage();
+  class TestResizeObserver implements ResizeObserver {
+    constructor(_callback: ResizeObserverCallback) {}
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("ResizeObserver", TestResizeObserver);
+  window.localStorage.clear();
+  await getAuthService().signOut();
+  await resetPrototypeData();
+});
+
+afterEach(async () => {
+  cleanup();
+  await getAuthService().signOut();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("Knowledge Center UI", () => {
+  it("shows the shared menu and lets Admin create categories and rich-text draft articles", async () => {
+    await signIn("admin");
+    renderApp();
+
+    expect(await screen.findAllByRole("link", { name: "ศูนย์คู่มือและประชาสัมพันธ์" })).toHaveLength(1);
+    expect(await screen.findAllByRole("button", { name: /สร้างบทความ/ })).toHaveLength(2);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "จัดการหมวดหมู่" })[0]!);
+    const categoryDialog = await screen.findByRole("dialog", { name: "จัดการหมวดหมู่" });
+    const categoryFields = within(categoryDialog).getAllByRole("textbox");
+    fireEvent.change(categoryFields[0]!, {
+      target: { value: "แนวทางการทำงาน" },
+    });
+    fireEvent.change(categoryFields[1]!, {
+      target: { value: "เอกสารประกอบการทำงาน" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "เพิ่มหมวดหมู่" }));
+    await waitFor(async () => {
+      expect((await getService().listCategories()).map((item) => item.name)).toContain(
+        "แนวทางการทำงาน",
+      );
+    });
+    await within(categoryDialog).findByText("แนวทางการทำงาน");
+    fireEvent.click(
+      within(categoryDialog).getByRole("button", { name: "แก้ไขหมวดหมู่ แนวทางการทำงาน" }),
+    );
+    fireEvent.change(within(categoryDialog).getAllByRole("textbox")[0]!, {
+      target: { value: "คู่มือการทำงาน" },
+    });
+    fireEvent.click(within(categoryDialog).getByRole("button", { name: "บันทึกหมวดหมู่" }));
+    await waitFor(async () => {
+      expect((await getService().listCategories()).map((item) => item.name)).toContain(
+        "คู่มือการทำงาน",
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "ปิด" }));
+
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: /สร้างบทความ/ })[0]).toBeEnabled();
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: /สร้างบทความ/ })[0]!);
+    const articleDialog = await screen.findByRole("dialog", { name: "สร้างบทความ" });
+    fireEvent.change(within(articleDialog).getAllByRole("textbox")[0]!, {
+      target: { value: "วิธีใช้งานระบบ" },
+    });
+    const editor = within(articleDialog).getByRole("textbox", { name: "เนื้อหาบทความ" });
+    editor.innerHTML =
+      '<h2><strong>หัวข้อสำคัญ</strong></h2><p><em>ข้อความคู่มือ</em> <a href="javascript:alert(1)">ลิงก์ไม่ปลอดภัย</a></p>';
+    fireEvent.input(editor);
+    fireEvent.click(within(articleDialog).getByRole("button", { name: "บันทึกเป็นร่าง" }));
+
+    await screen.findByRole("link", { name: "วิธีใช้งานระบบ" });
+    const saved = (await getService().listArticles()).find(
+      (article) => article.title === "วิธีใช้งานระบบ",
+    );
+    expect(saved).toMatchObject({
+      status: "draft",
+      richTextContent: {
+        type: "doc",
+        content: [
+          {
+            type: "heading",
+            attrs: { level: 2 },
+            content: [{ type: "text", text: "หัวข้อสำคัญ", marks: [{ type: "bold" }] }],
+          },
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "ข้อความคู่มือ", marks: [{ type: "italic" }] },
+              { type: "text", text: " " },
+              { type: "text", text: "ลิงก์ไม่ปลอดภัย" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(await getService().listArticles()).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "กำหนดข่าวเด่น" }));
+    await waitFor(async () => {
+      expect(
+        (await getService().listArticles()).find((article) => article.id === saved?.id)?.isFeatured,
+      ).toBe(true);
+    });
+    expect(await screen.findByText("ข่าวเด่น")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "ค้นหาชื่อบทความ" }), {
+      target: { value: "ไม่มีผลลัพธ์" },
+    });
+    expect(await screen.findByText("ไม่พบบทความที่ตรงกับตัวกรอง")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("searchbox", { name: "ค้นหาชื่อบทความ" }), {
+      target: { value: "วิธีใช้งานระบบ" },
+    });
+    await screen.findByRole("link", { name: "วิธีใช้งานระบบ" });
+
+    fireEvent.click(screen.getByRole("button", { name: "เผยแพร่" }));
+    await waitFor(async () => {
+      expect(
+        (await getService().listArticles()).find((article) => article.id === saved?.id)?.status,
+      ).toBe("published");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "แก้ไข วิธีใช้งานระบบ" }));
+    const editDialog = await screen.findByRole("dialog", { name: "แก้ไขบทความ" });
+    fireEvent.change(within(editDialog).getAllByRole("textbox")[0]!, {
+      target: { value: "วิธีใช้งานระบบ (ปรับปรุง)" },
+    });
+    fireEvent.click(within(editDialog).getByRole("button", { name: "บันทึกการแก้ไข" }));
+    await screen.findByRole("link", { name: "วิธีใช้งานระบบ (ปรับปรุง)" });
+
+    fireEvent.click(screen.getByRole("button", { name: "เก็บเข้าคลัง" }));
+    const archiveDialog = await screen.findByRole("alertdialog", {
+      name: "เก็บบทความเข้าคลัง?",
+    });
+    fireEvent.click(within(archiveDialog).getByRole("button", { name: "เก็บเข้าคลัง" }));
+    await waitFor(async () => {
+      expect(
+        (await getService().listArticles()).find((article) => article.id === saved?.id)?.archivedAt,
+      ).not.toBeNull();
+    });
+  });
+
+  it("shows published articles only to Personnel and denies direct Draft access", async () => {
+    await signIn("admin");
+    const { article: published } = await seedCategoryAndArticle("published");
+    const { article: draft } = await seedCategoryAndArticle("draft");
+    const { article: archived } = await seedCategoryAndArticle("archived");
+    await getAuthService().signOut();
+    await signIn("personnel1");
+    const { router } = renderApp();
+
+    expect(await screen.findAllByRole("link", { name: "ศูนย์คู่มือและประชาสัมพันธ์" })).toHaveLength(1);
+    expect(await screen.findByRole("link", { name: published.title })).toBeInTheDocument();
+    expect(screen.queryByText(draft.title)).not.toBeInTheDocument();
+    expect(screen.queryByText(archived.title)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /สร้างบทความ|จัดการหมวดหมู่|แก้ไข/ })).toBeNull();
+
+    await router.navigate({
+      to: "/knowledge/$articleId",
+      params: { articleId: draft.id },
+    });
+    expect(await screen.findByText("ท่านเข้าถึงได้เฉพาะบทความที่เผยแพร่แล้ว")).toBeInTheDocument();
+  });
+
+  it("downloads attached files by calling the article-scoped K1 service", async () => {
+    await signIn("admin");
+    const { article } = await seedCategoryAndArticle("published");
+    const attachment: KnowledgeAttachment = {
+      id: "katt_test",
+      articleId: article.id,
+      fileName: "คู่มือ.pdf",
+      mimeType: "application/pdf",
+      size: 12,
+      blobKey: "knowledge:katt_test",
+      uploadedAt: "2026-12-22T00:00:00.000Z",
+      uploadedBy: "u_admin",
+    };
+    const service = getService();
+    const listSpy = vi.spyOn(service, "listKnowledgeAttachments").mockResolvedValue([attachment]);
+    const blob = new Blob(["document"], { type: "application/pdf" });
+    const downloadSpy = vi.spyOn(service, "getKnowledgeAttachment").mockResolvedValue(blob);
+    class TestURL extends URL {
+      static override createObjectURL = vi.fn(() => "blob:knowledge-test");
+      static override revokeObjectURL = vi.fn();
+    }
+    vi.stubGlobal("URL", TestURL);
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    await getAuthService().signOut();
+    await signIn("personnel1");
+    renderApp(`/knowledge/${article.id}`);
+
+    fireEvent.click(await screen.findByRole("button", { name: "ดาวน์โหลด คู่มือ.pdf" }));
+    await waitFor(() => {
+      expect(downloadSpy).toHaveBeenCalledWith(article.id, attachment.id);
+      expect(clickSpy).toHaveBeenCalled();
+    });
+    expect(listSpy).toHaveBeenCalledWith(article.id);
+    expect(TestURL.createObjectURL).toHaveBeenCalledWith(blob);
+  });
+});

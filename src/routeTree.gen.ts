@@ -11,9 +11,11 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as CriteriaRouteImport } from './routes/criteria'
+import { Route as KnowledgeRouteImport } from './routes/knowledge'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MyAssessmentRouteImport } from './routes/my-assessment'
 import { Route as PeriodsRouteImport } from './routes/periods'
+import { Route as KnowledgeArticleIdRouteImport } from './routes/knowledge.$articleId'
 import { Route as ReviewsIndexRouteImport } from './routes/reviews.index'
 import { Route as ReviewsSubmissionIdRouteImport } from './routes/reviews.$submissionId'
 
@@ -25,6 +27,11 @@ const IndexRoute = IndexRouteImport.update({
 const CriteriaRoute = CriteriaRouteImport.update({
   id: '/criteria',
   path: '/criteria',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const KnowledgeRoute = KnowledgeRouteImport.update({
+  id: '/knowledge',
+  path: '/knowledge',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -42,6 +49,11 @@ const PeriodsRoute = PeriodsRouteImport.update({
   path: '/periods',
   getParentRoute: () => rootRouteImport,
 } as any)
+const KnowledgeArticleIdRoute = KnowledgeArticleIdRouteImport.update({
+  id: '/$articleId',
+  path: '/$articleId',
+  getParentRoute: () => KnowledgeRoute,
+} as any)
 const ReviewsIndexRoute = ReviewsIndexRouteImport.update({
   id: '/reviews/',
   path: '/reviews/',
@@ -56,18 +68,22 @@ const ReviewsSubmissionIdRoute = ReviewsSubmissionIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/criteria': typeof CriteriaRoute
+  '/knowledge': typeof KnowledgeRouteWithChildren
   '/login': typeof LoginRoute
   '/my-assessment': typeof MyAssessmentRoute
   '/periods': typeof PeriodsRoute
+  '/knowledge/$articleId': typeof KnowledgeArticleIdRoute
   '/reviews/$submissionId': typeof ReviewsSubmissionIdRoute
   '/reviews/': typeof ReviewsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/criteria': typeof CriteriaRoute
+  '/knowledge': typeof KnowledgeRouteWithChildren
   '/login': typeof LoginRoute
   '/my-assessment': typeof MyAssessmentRoute
   '/periods': typeof PeriodsRoute
+  '/knowledge/$articleId': typeof KnowledgeArticleIdRoute
   '/reviews/$submissionId': typeof ReviewsSubmissionIdRoute
   '/reviews': typeof ReviewsIndexRoute
 }
@@ -75,9 +91,11 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/criteria': typeof CriteriaRoute
+  '/knowledge': typeof KnowledgeRouteWithChildren
   '/login': typeof LoginRoute
   '/my-assessment': typeof MyAssessmentRoute
   '/periods': typeof PeriodsRoute
+  '/knowledge/$articleId': typeof KnowledgeArticleIdRoute
   '/reviews/$submissionId': typeof ReviewsSubmissionIdRoute
   '/reviews/': typeof ReviewsIndexRoute
 }
@@ -86,27 +104,33 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/criteria'
+    | '/knowledge'
     | '/login'
     | '/my-assessment'
     | '/periods'
+    | '/knowledge/$articleId'
     | '/reviews/$submissionId'
     | '/reviews/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/criteria'
+    | '/knowledge'
     | '/login'
     | '/my-assessment'
     | '/periods'
+    | '/knowledge/$articleId'
     | '/reviews/$submissionId'
     | '/reviews'
   id:
     | '__root__'
     | '/'
     | '/criteria'
+    | '/knowledge'
     | '/login'
     | '/my-assessment'
     | '/periods'
+    | '/knowledge/$articleId'
     | '/reviews/$submissionId'
     | '/reviews/'
   fileRoutesById: FileRoutesById
@@ -114,6 +138,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CriteriaRoute: typeof CriteriaRoute
+  KnowledgeRoute: typeof KnowledgeRouteWithChildren
   LoginRoute: typeof LoginRoute
   MyAssessmentRoute: typeof MyAssessmentRoute
   PeriodsRoute: typeof PeriodsRoute
@@ -137,6 +162,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CriteriaRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/knowledge': {
+      id: '/knowledge'
+      path: '/knowledge'
+      fullPath: '/knowledge'
+      preLoaderRoute: typeof KnowledgeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
@@ -158,6 +190,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PeriodsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/knowledge/$articleId': {
+      id: '/knowledge/$articleId'
+      path: '/$articleId'
+      fullPath: '/knowledge/$articleId'
+      preLoaderRoute: typeof KnowledgeArticleIdRouteImport
+      parentRoute: typeof KnowledgeRoute
+    }
     '/reviews/': {
       id: '/reviews/'
       path: '/reviews'
@@ -175,9 +214,22 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface KnowledgeRouteChildren {
+  KnowledgeArticleIdRoute: typeof KnowledgeArticleIdRoute
+}
+
+const KnowledgeRouteChildren: KnowledgeRouteChildren = {
+  KnowledgeArticleIdRoute: KnowledgeArticleIdRoute,
+}
+
+const KnowledgeRouteWithChildren = KnowledgeRoute._addFileChildren(
+  KnowledgeRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CriteriaRoute: CriteriaRoute,
+  KnowledgeRoute: KnowledgeRouteWithChildren,
   LoginRoute: LoginRoute,
   MyAssessmentRoute: MyAssessmentRoute,
   PeriodsRoute: PeriodsRoute,

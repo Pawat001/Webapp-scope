@@ -20,6 +20,13 @@ import type {
   WorkEntry,
   WorkloadEntry,
 } from "@/domain/types";
+import type {
+  KnowledgeArticle,
+  KnowledgeArticleType,
+  KnowledgeAttachment,
+  KnowledgeCategory,
+} from "@/domain/knowledge";
+import { isKnowledgeRichTextDocument } from "@/domain/knowledge";
 
 type LegacyUser = Omit<User, "role"> & { role: Role | "reviewer" };
 
@@ -43,7 +50,7 @@ export interface LegacyEntryAssessmentState {
 }
 
 export interface MockDb {
-  schema: 2;
+  schema: 3;
   users: User[];
   periods: EvaluationPeriod[];
   versions: AssessmentVersion[];
@@ -58,7 +65,15 @@ export interface MockDb {
   legacyEntryStates: LegacyEntryAssessmentState[];
   reviewEvents: ReviewEvent[];
   auditEvents: AuditEvent[];
+  knowledgeCategories: KnowledgeCategory[];
+  knowledgeArticles: KnowledgeArticle[];
+  knowledgeAttachments: KnowledgeAttachment[];
 }
+
+type MockDbV2 = Omit<
+  MockDb,
+  "schema" | "knowledgeCategories" | "knowledgeArticles" | "knowledgeAttachments"
+> & { schema: 2 };
 
 export type MockRuntimeDb = Omit<MockDb, "workloadEntries"> & {
   entries: WorkEntry[];
@@ -268,12 +283,21 @@ function assessmentFromLegacy(entry: WorkEntry, submission: Submission): Assessm
 
 export function migrateMockDb(input: unknown): MockDb {
   assert(isRecord(input), "ไม่สามารถอ่านฐานข้อมูลได้: รูปแบบ root ไม่ถูกต้อง");
-  if (input["schema"] === 2) {
+  if (input["schema"] === 3) {
     const compatible = structuredClone(input);
-    if (!("archivedWorkloadEntries" in compatible)) compatible["archivedWorkloadEntries"] = [];
-    if (!("archivedAttachments" in compatible)) compatible["archivedAttachments"] = [];
     validateMockDb(compatible);
     return compatible;
+  }
+  if (input["schema"] === 2) {
+    const compatible = structuredClone(input) as Record<string, unknown>;
+    if (!("archivedWorkloadEntries" in compatible)) compatible["archivedWorkloadEntries"] = [];
+    if (!("archivedAttachments" in compatible)) compatible["archivedAttachments"] = [];
+    if (!("knowledgeCategories" in compatible)) compatible["knowledgeCategories"] = [];
+    if (!("knowledgeArticles" in compatible)) compatible["knowledgeArticles"] = [];
+    if (!("knowledgeAttachments" in compatible)) compatible["knowledgeAttachments"] = [];
+    const migrated = { ...compatible, schema: 3 };
+    validateMockDb(migrated);
+    return migrated;
   }
   assert(input["schema"] === 1, "ไม่รองรับ schema ของฐานข้อมูล จึงไม่เขียนทับข้อมูลเดิม");
   assertV1(input);
@@ -326,7 +350,7 @@ export function migrateMockDb(input: unknown): MockDb {
     return assessment ? [assessment] : [];
   });
 
-  const migrated: MockDb = {
+  const migrated: MockDbV2 = {
     schema: 2,
     users,
     periods: structuredClone(v1.periods),
@@ -343,8 +367,7 @@ export function migrateMockDb(input: unknown): MockDb {
     reviewEvents: structuredClone(v1.reviewEvents),
     auditEvents: structuredClone(v1.auditEvents),
   };
-  validateMockDb(migrated);
-  return migrated;
+  return migrateMockDb(migrated);
 }
 
 function assertIds(items: Array<{ id: string }>, field: string): void {
@@ -355,8 +378,44 @@ function assertIds(items: Array<{ id: string }>, field: string): void {
   }
 }
 
+function assertJsonValue(
+  value: unknown,
+  field: string,
+  ancestors: Set<object> = new Set(),
+  depth = 0,
+): void {
+  assert(depth <= 100, `ฐานข้อมูลไม่ถูกต้อง: ${field} ซ้อนลึกเกินไป`);
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  ) {
+    return;
+  }
+  assert(typeof value === "object", `ฐานข้อมูลไม่ถูกต้อง: ${field} ไม่ใช่ JSON`);
+  const object = value as object;
+  assert(!ancestors.has(object), `ฐานข้อมูลไม่ถูกต้อง: ${field} มีวงจรอ้างอิง`);
+  ancestors.add(object);
+  if (Array.isArray(value)) {
+    value.forEach((item, index) =>
+      assertJsonValue(item, `${field}[${index}]`, ancestors, depth + 1),
+    );
+  } else {
+    assert(isRecord(value), `ฐานข้อมูลไม่ถูกต้อง: ${field} ต้องเป็นวัตถุ JSON`);
+    for (const [key, item] of Object.entries(value))
+      assertJsonValue(item, `${field}.${key}`, ancestors, depth + 1);
+  }
+  ancestors.delete(object);
+}
+
+function assertRichTextDocument(value: unknown, field: string): void {
+  assert(isKnowledgeRichTextDocument(value), `ฐานข้อมูลไม่ถูกต้อง: ${field} ไม่ใช่ rich-text JSON ที่ถูกต้อง`);
+  assertJsonValue(value, field);
+}
+
 export function validateMockDb(value: unknown): asserts value is MockDb {
-  assert(isRecord(value) && value["schema"] === 2, "ฐานข้อมูล V2 ไม่ถูกต้อง");
+  assert(isRecord(value) && value["schema"] === 3, "ฐานข้อมูล V3 ไม่ถูกต้อง");
   for (const field of [
     "users",
     "periods",
@@ -372,8 +431,16 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
     "legacyEntryStates",
     "reviewEvents",
     "auditEvents",
+    "knowledgeCategories",
+    "knowledgeArticles",
+    "knowledgeAttachments",
   ]) {
     assertArray(value[field], field);
+  }
+  for (const field of ["knowledgeCategories", "knowledgeArticles", "knowledgeAttachments"]) {
+    (value[field] as unknown[]).forEach((item, index) =>
+      assert(isRecord(item), `ฐานข้อมูลไม่ถูกต้อง: ${field}[${index}]`),
+    );
   }
 
   const db = value as unknown as MockDb;
@@ -389,6 +456,9 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
   assertIds(db.legacyAssessmentSnapshots, "legacyAssessmentSnapshots");
   assertIds(db.reviewEvents, "reviewEvents");
   assertIds(db.auditEvents, "auditEvents");
+  assertIds(db.knowledgeCategories, "knowledgeCategories");
+  assertIds(db.knowledgeArticles, "knowledgeArticles");
+  assertIds(db.knowledgeAttachments, "knowledgeAttachments");
 
   const submissions = new Map(db.submissions.map((item) => [item.id, item]));
   const nodes = new Map(db.nodes.map((item) => [item.id, item]));
@@ -514,6 +584,96 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
     assertScoreInput(state.scoreInput, `legacyEntryStates.${state.workloadEntryId}.scoreInput`);
     assertNumber(state.proposedScore, `legacyEntryStates.${state.workloadEntryId}.proposedScore`);
     assertReview(state.review, `legacyEntryStates.${state.workloadEntryId}.review`);
+  }
+
+  const users = new Set(db.users.map((user) => user.id));
+  const categories = new Map(db.knowledgeCategories.map((category) => [category.id, category]));
+  const articles = new Map(db.knowledgeArticles.map((article) => [article.id, article]));
+  const knowledgeAttachments = new Map(
+    db.knowledgeAttachments.map((attachment) => [attachment.id, attachment]),
+  );
+  for (const category of db.knowledgeCategories) {
+    assertString(category.id, "knowledgeCategories.id");
+    assertString(category.name, `knowledgeCategories.${category.id}.name`);
+    assert(category.name.trim().length > 0, `หมวดหมู่ ${category.id} ไม่มีชื่อ`);
+    assertString(category.description, `knowledgeCategories.${category.id}.description`);
+    assertNumber(category.sortOrder, `knowledgeCategories.${category.id}.sortOrder`);
+    assert(
+      Number.isInteger(category.sortOrder) && category.sortOrder >= 0,
+      `ลำดับหมวดหมู่ไม่ถูกต้อง: ${category.id}`,
+    );
+    assertString(category.createdAt, `knowledgeCategories.${category.id}.createdAt`);
+    assertString(category.updatedAt, `knowledgeCategories.${category.id}.updatedAt`);
+    assertString(category.createdBy, `knowledgeCategories.${category.id}.createdBy`);
+    assertString(category.updatedBy, `knowledgeCategories.${category.id}.updatedBy`);
+    assert(
+      users.has(category.createdBy) && users.has(category.updatedBy),
+      `ผู้สร้างหมวดหมู่ไม่พบ: ${category.id}`,
+    );
+  }
+  const articleTypes: KnowledgeArticleType[] = ["news", "guide", "criteria", "document"];
+  for (const article of db.knowledgeArticles) {
+    assertString(article.id, "knowledgeArticles.id");
+    assertString(article.title, `knowledgeArticles.${article.id}.title`);
+    assert(article.title.trim().length > 0, `บทความ ${article.id} ไม่มีชื่อ`);
+    assert(articleTypes.includes(article.type), `ประเภทบทความไม่ถูกต้อง: ${article.id}`);
+    assert(categories.has(article.categoryId), `ไม่พบหมวดหมู่ของบทความ ${article.id}`);
+    assertRichTextDocument(
+      article.richTextContent,
+      `knowledgeArticles.${article.id}.richTextContent`,
+    );
+    assert(
+      article.status === "draft" || article.status === "published",
+      `สถานะบทความไม่ถูกต้อง: ${article.id}`,
+    );
+    if (article.status === "published")
+      assert(
+        typeof article.publishedAt === "string",
+        `บทความที่เผยแพร่ไม่มี publishedAt: ${article.id}`,
+      );
+    assert(typeof article.isFeatured === "boolean", `สถานะ featured ไม่ถูกต้อง: ${article.id}`);
+    assertArray(article.attachmentIds, `knowledgeArticles.${article.id}.attachmentIds`);
+    article.attachmentIds.forEach((id, index) =>
+      assertString(id, `knowledgeArticles.${article.id}.attachmentIds[${index}]`),
+    );
+    assertIds(
+      article.attachmentIds.map((id) => ({ id })),
+      `knowledgeArticles.${article.id}.attachmentIds`,
+    );
+    assertNullableString(article.publishedAt, `knowledgeArticles.${article.id}.publishedAt`);
+    assertNullableString(article.archivedAt, `knowledgeArticles.${article.id}.archivedAt`);
+    assertString(article.createdAt, `knowledgeArticles.${article.id}.createdAt`);
+    assertString(article.updatedAt, `knowledgeArticles.${article.id}.updatedAt`);
+    assertString(article.createdBy, `knowledgeArticles.${article.id}.createdBy`);
+    assertString(article.updatedBy, `knowledgeArticles.${article.id}.updatedBy`);
+    assert(
+      users.has(article.createdBy) && users.has(article.updatedBy),
+      `ผู้สร้างบทความไม่พบ: ${article.id}`,
+    );
+    for (const attachmentId of article.attachmentIds) {
+      const attachment = knowledgeAttachments.get(attachmentId);
+      assert(attachment, `ไม่พบไฟล์แนบ ${attachmentId} ของบทความ ${article.id}`);
+      assert(attachment.articleId === article.id, `ไฟล์แนบ ${attachmentId} อ้างบทความไม่ตรงกัน`);
+    }
+  }
+  for (const attachment of db.knowledgeAttachments) {
+    assertString(attachment.id, "knowledgeAttachments.id");
+    const article = articles.get(attachment.articleId);
+    assert(article, `ไม่พบบทความของไฟล์แนบ ${attachment.id}`);
+    assert(
+      article.attachmentIds.includes(attachment.id),
+      `ไฟล์แนบ ${attachment.id} ไม่มีความสัมพันธ์กับบทความ`,
+    );
+    assertString(attachment.fileName, `knowledgeAttachments.${attachment.id}.fileName`);
+    assert(attachment.fileName.trim().length > 0, `ไฟล์แนบ ${attachment.id} ไม่มีชื่อไฟล์`);
+    assertString(attachment.mimeType, `knowledgeAttachments.${attachment.id}.mimeType`);
+    assertNumber(attachment.size, `knowledgeAttachments.${attachment.id}.size`);
+    assert(attachment.size >= 0, `ขนาดไฟล์แนบไม่ถูกต้อง: ${attachment.id}`);
+    assertString(attachment.blobKey, `knowledgeAttachments.${attachment.id}.blobKey`);
+    assert(attachment.blobKey.length > 0, `ไม่มี blob key ของไฟล์แนบ ${attachment.id}`);
+    assertString(attachment.uploadedAt, `knowledgeAttachments.${attachment.id}.uploadedAt`);
+    assertString(attachment.uploadedBy, `knowledgeAttachments.${attachment.id}.uploadedBy`);
+    assert(users.has(attachment.uploadedBy), `ไม่พบผู้ส่งไฟล์แนบ ${attachment.id}`);
   }
 }
 
@@ -646,7 +806,7 @@ export function persistMockDb(
   }
 
   const persisted: MockDb = {
-    schema: 2,
+    schema: 3,
     users: structuredClone(runtime.users),
     periods: structuredClone(runtime.periods),
     versions: structuredClone(runtime.versions),
@@ -659,20 +819,21 @@ export function persistMockDb(
     evidenceAssessments: structuredClone(runtime.evidenceAssessments),
     legacyAssessmentSnapshots: structuredClone(runtime.legacyAssessmentSnapshots),
     legacyEntryStates: [
-  ...runtime.legacyEntryStates.filter((state) =>
-    runtime.archivedWorkloadEntries.some(
-      (entry) => entry.id === state.workloadEntryId,
-    ),
-  ),
-  ...runtime.entries.map((entry) => ({
-    workloadEntryId: entry.id,
-    scoreInput: structuredClone(entry.scoreInput),
-    proposedScore: entry.proposedScore,
-    review: structuredClone(entry.review),
-  })),
-],
+      ...runtime.legacyEntryStates.filter((state) =>
+        runtime.archivedWorkloadEntries.some((entry) => entry.id === state.workloadEntryId),
+      ),
+      ...runtime.entries.map((entry) => ({
+        workloadEntryId: entry.id,
+        scoreInput: structuredClone(entry.scoreInput),
+        proposedScore: entry.proposedScore,
+        review: structuredClone(entry.review),
+      })),
+    ],
     reviewEvents: structuredClone(runtime.reviewEvents),
     auditEvents: structuredClone(runtime.auditEvents),
+    knowledgeCategories: structuredClone(runtime.knowledgeCategories),
+    knowledgeArticles: structuredClone(runtime.knowledgeArticles),
+    knowledgeAttachments: structuredClone(runtime.knowledgeAttachments),
   };
   validateMockDb(persisted);
   return persisted;

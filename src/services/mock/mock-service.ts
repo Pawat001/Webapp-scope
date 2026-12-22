@@ -23,6 +23,14 @@ import type {
   WorkEntry,
 } from "@/domain/types";
 import {
+  isKnowledgeRichTextDocument,
+  type KnowledgeArticle,
+  type KnowledgeArticleInput,
+  type KnowledgeAttachment,
+  type KnowledgeCategory,
+  type KnowledgeCategoryInput,
+} from "@/domain/knowledge";
+import {
   evidenceRule,
   fileRuleForField,
   validateFile,
@@ -92,11 +100,11 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
           ? (parsed as { schema?: unknown }).schema
           : undefined;
       const migrated = migrateMockDb(parsed);
-      if (schema === 1) {
+      if (schema !== 3) {
         try {
           deps.kv.set(MOCK_DB_KEY, JSON.stringify(migrated));
         } catch {
-          throw new MockDbMigrationError("บันทึกฐานข้อมูลหลัง migration ไม่สำเร็จ ข้อมูล V1 เดิมยังคงอยู่");
+          throw new MockDbMigrationError("บันทึกฐานข้อมูลหลัง migration ไม่สำเร็จ ข้อมูลเดิมยังคงอยู่");
         }
       }
       persistedCache = migrated;
@@ -144,6 +152,80 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     return item;
   };
   const userName = (id: Id) => db().users.find((u) => u.id === id)?.name ?? "ผู้ใช้";
+  const knowledgeBlobKey = (id: Id) => `knowledge:${id}`;
+  const mutateKnowledge = (mutate: (data: MockRuntimeDb) => void) => {
+    const previous = cache;
+    cache = copy(db());
+    try {
+      mutate(cache);
+      commit();
+    } catch (error) {
+      cache = previous;
+      throw error;
+    }
+  };
+  const validateCategoryInput = (input: KnowledgeCategoryInput): KnowledgeCategoryInput => {
+    if (
+      typeof input !== "object" ||
+      input === null ||
+      Array.isArray(input) ||
+      typeof input.name !== "string" ||
+      input.name.trim().length === 0 ||
+      typeof input.description !== "string" ||
+      !Number.isInteger(input.sortOrder) ||
+      input.sortOrder < 0
+    ) {
+      throw new ServiceError("VALIDATION", "ข้อมูลหมวดหมู่ไม่ถูกต้อง");
+    }
+    return {
+      name: input.name.trim(),
+      description: input.description,
+      sortOrder: input.sortOrder,
+    };
+  };
+  const validateArticleInput = (input: KnowledgeArticleInput): KnowledgeArticleInput => {
+    if (
+      typeof input !== "object" ||
+      input === null ||
+      Array.isArray(input) ||
+      typeof input.title !== "string" ||
+      input.title.trim().length === 0 ||
+      !["news", "guide", "criteria", "document"].includes(input.type) ||
+      typeof input.categoryId !== "string" ||
+      input.categoryId.length === 0 ||
+      typeof input.isFeatured !== "boolean" ||
+      !isKnowledgeRichTextDocument(input.richTextContent)
+    ) {
+      throw new ServiceError("VALIDATION", "ข้อมูลบทความไม่ถูกต้อง");
+    }
+    return {
+      title: input.title.trim(),
+      type: input.type,
+      categoryId: input.categoryId,
+      richTextContent: copy(input.richTextContent),
+      isFeatured: input.isFeatured,
+    };
+  };
+  const requireReadableArticle = (id: Id, user: User): KnowledgeArticle => {
+    const article = find(db().knowledgeArticles, id, "บทความ");
+    if (
+      user.role === "personnel" &&
+      (article.status !== "published" || article.archivedAt !== null)
+    ) {
+      throw new ServiceError("FORBIDDEN", "ท่านเข้าถึงได้เฉพาะบทความที่เผยแพร่แล้ว");
+    }
+    return article;
+  };
+  const knowledgeBlobIsReferenced = (blobKey: string): boolean => {
+    const data = db();
+    if (data.knowledgeAttachments.some((attachment) => attachment.blobKey === blobKey)) return true;
+    const legacyAttachments = [
+      ...data.entries.flatMap((entry) => entry.attachments),
+      ...data.archivedWorkloadEntries.flatMap((entry) => entry.attachments),
+      ...data.archivedAttachments.map((item) => item.attachment),
+    ];
+    return legacyAttachments.some((attachment) => attachment.id === blobKey);
+  };
 
   const isLocked = (versionId: Id) =>
     db().periods.some((p) => p.versionId === versionId && p.status === "closed");
@@ -215,6 +297,261 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       persistedCache = buildSeed(now());
       cache = hydrateMockDb(persistedCache);
       commit();
+    },
+
+    async listCategories() {
+      await wait();
+      const user = actor();
+      const data = db();
+      const visibleIds =
+        user.role === "admin"
+          ? null
+          : new Set(
+              data.knowledgeArticles
+                .filter((article) => article.status === "published" && article.archivedAt === null)
+                .map((article) => article.categoryId),
+            );
+      return copy(
+        data.knowledgeCategories
+          .filter((category) => visibleIds === null || visibleIds.has(category.id))
+          .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)),
+      );
+    },
+    async createCategory(input) {
+      await wait();
+      const user = requireRole("admin");
+      const valid = validateCategoryInput(input);
+      const category: KnowledgeCategory = {
+        id: newId("kcat"),
+        ...valid,
+        createdAt: iso(),
+        updatedAt: iso(),
+        createdBy: user.id,
+        updatedBy: user.id,
+      };
+      mutateKnowledge((data) => data.knowledgeCategories.push(category));
+      return copy(category);
+    },
+    async updateCategory(id, input) {
+      await wait();
+      const user = requireRole("admin");
+      const valid = validateCategoryInput(input);
+      mutateKnowledge((data) => {
+        const category = find(data.knowledgeCategories, id, "หมวดหมู่");
+        Object.assign(category, valid, { updatedAt: iso(), updatedBy: user.id });
+      });
+      return copy(find(db().knowledgeCategories, id, "หมวดหมู่"));
+    },
+    async deleteCategory(id) {
+      await wait();
+      requireRole("admin");
+      mutateKnowledge((data) => {
+        const category = find(data.knowledgeCategories, id, "หมวดหมู่");
+        if (data.knowledgeArticles.some((article) => article.categoryId === id)) {
+          throw new ServiceError("CONFLICT", "ยังมีบทความใช้งานหมวดหมู่นี้อยู่");
+        }
+        data.knowledgeCategories = data.knowledgeCategories.filter(
+          (item) => item.id !== category.id,
+        );
+      });
+    },
+    async listArticles() {
+      await wait();
+      const user = actor();
+      return copy(
+        db()
+          .knowledgeArticles.filter(
+            (article) =>
+              user.role === "admin" ||
+              (article.status === "published" && article.archivedAt === null),
+          )
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+      );
+    },
+    async getArticleById(id) {
+      await wait();
+      return copy(requireReadableArticle(id, actor()));
+    },
+    async createArticle(input) {
+      await wait();
+      const user = requireRole("admin");
+      const valid = validateArticleInput(input);
+      find(db().knowledgeCategories, valid.categoryId, "หมวดหมู่");
+      const article: KnowledgeArticle = {
+        id: newId("kart"),
+        ...valid,
+        status: "draft",
+        attachmentIds: [],
+        publishedAt: null,
+        archivedAt: null,
+        createdAt: iso(),
+        updatedAt: iso(),
+        createdBy: user.id,
+        updatedBy: user.id,
+      };
+      mutateKnowledge((data) => data.knowledgeArticles.push(article));
+      return copy(article);
+    },
+    async updateArticle(id, patch) {
+      await wait();
+      const user = requireRole("admin");
+      if (typeof patch !== "object" || patch === null || Array.isArray(patch))
+        throw new ServiceError("VALIDATION", "ข้อมูลบทความไม่ถูกต้อง");
+      const existing = find(db().knowledgeArticles, id, "บทความ");
+      const valid = validateArticleInput({
+        title: patch.title ?? existing.title,
+        type: patch.type ?? existing.type,
+        categoryId: patch.categoryId ?? existing.categoryId,
+        richTextContent: patch.richTextContent ?? existing.richTextContent,
+        isFeatured: patch.isFeatured ?? existing.isFeatured,
+      });
+      find(db().knowledgeCategories, valid.categoryId, "หมวดหมู่");
+      mutateKnowledge((data) => {
+        const article = find(data.knowledgeArticles, id, "บทความ");
+        Object.assign(article, valid, { updatedAt: iso(), updatedBy: user.id });
+      });
+      return copy(find(db().knowledgeArticles, id, "บทความ"));
+    },
+    async publishArticle(id) {
+      await wait();
+      const user = requireRole("admin");
+      mutateKnowledge((data) => {
+        const article = find(data.knowledgeArticles, id, "บทความ");
+        if (article.archivedAt !== null) throw new ServiceError("CONFLICT", "เก็บบทความนี้เข้าคลังแล้ว");
+        article.status = "published";
+        article.publishedAt = iso();
+        article.updatedAt = iso();
+        article.updatedBy = user.id;
+      });
+      return copy(find(db().knowledgeArticles, id, "บทความ"));
+    },
+    async unpublishArticle(id) {
+      await wait();
+      const user = requireRole("admin");
+      mutateKnowledge((data) => {
+        const article = find(data.knowledgeArticles, id, "บทความ");
+        article.status = "draft";
+        article.publishedAt = null;
+        article.updatedAt = iso();
+        article.updatedBy = user.id;
+      });
+      return copy(find(db().knowledgeArticles, id, "บทความ"));
+    },
+    async archiveArticle(id) {
+      await wait();
+      const user = requireRole("admin");
+      mutateKnowledge((data) => {
+        const article = find(data.knowledgeArticles, id, "บทความ");
+        article.archivedAt = iso();
+        article.updatedAt = iso();
+        article.updatedBy = user.id;
+      });
+      return copy(find(db().knowledgeArticles, id, "บทความ"));
+    },
+    async setFeatured(id, isFeatured) {
+      await wait();
+      const user = requireRole("admin");
+      if (typeof isFeatured !== "boolean")
+        throw new ServiceError("VALIDATION", "สถานะข่าวเด่นไม่ถูกต้อง");
+      mutateKnowledge((data) => {
+        const article = find(data.knowledgeArticles, id, "บทความ");
+        article.isFeatured = isFeatured;
+        article.updatedAt = iso();
+        article.updatedBy = user.id;
+      });
+      return copy(find(db().knowledgeArticles, id, "บทความ"));
+    },
+    async listKnowledgeAttachments(articleId) {
+      await wait();
+      const user = actor();
+      const article = requireReadableArticle(articleId, user);
+      const attachments = db().knowledgeAttachments.filter(
+        (attachment) =>
+          attachment.articleId === article.id && article.attachmentIds.includes(attachment.id),
+      );
+      return copy(attachments.sort((a, b) => a.uploadedAt.localeCompare(b.uploadedAt)));
+    },
+    async addKnowledgeAttachment(articleId, file) {
+      await wait();
+      const user = requireRole("admin");
+      const article = find(db().knowledgeArticles, articleId, "บทความ");
+      if (article.archivedAt !== null) throw new ServiceError("CONFLICT", "เก็บบทความนี้เข้าคลังแล้ว");
+      if (
+        typeof File === "undefined" ||
+        !(file instanceof File) ||
+        typeof file.name !== "string" ||
+        file.name.trim().length === 0 ||
+        !Number.isFinite(file.size) ||
+        file.size < 0
+      ) {
+        throw new ServiceError("VALIDATION", "ไฟล์แนบไม่ถูกต้อง");
+      }
+      const id = newId("katt");
+      const blobKey = knowledgeBlobKey(id);
+      if (await deps.files.get(blobKey)) {
+        throw new ServiceError("CONFLICT", "พบการอ้างอิงไฟล์ซ้ำ กรุณาลองอีกครั้ง");
+      }
+      const attachment: KnowledgeAttachment = {
+        id,
+        articleId,
+        fileName: file.name,
+        mimeType: file.type || "application/octet-stream",
+        size: file.size,
+        blobKey,
+        uploadedAt: iso(),
+        uploadedBy: user.id,
+      };
+      await deps.files.put(blobKey, file);
+      try {
+        mutateKnowledge((data) => {
+          const currentArticle = find(data.knowledgeArticles, articleId, "บทความ");
+          if (currentArticle.archivedAt !== null)
+            throw new ServiceError("CONFLICT", "เก็บบทความนี้เข้าคลังแล้ว");
+          data.knowledgeAttachments.push(attachment);
+          currentArticle.attachmentIds.push(id);
+          currentArticle.updatedAt = iso();
+          currentArticle.updatedBy = user.id;
+        });
+      } catch (error) {
+        if (!knowledgeBlobIsReferenced(blobKey)) await deps.files.remove(blobKey);
+        throw error;
+      }
+      return copy(attachment);
+    },
+    async removeKnowledgeAttachment(articleId, attachmentId) {
+      await wait();
+      requireRole("admin");
+      const attachment = find(db().knowledgeAttachments, attachmentId, "ไฟล์แนบ");
+      if (attachment.articleId !== articleId)
+        throw new ServiceError("VALIDATION", "ไฟล์แนบนี้ไม่ได้อยู่ในบทความที่ระบุ");
+      mutateKnowledge((data) => {
+        const article = find(data.knowledgeArticles, articleId, "บทความ");
+        const stored = find(data.knowledgeAttachments, attachmentId, "ไฟล์แนบ");
+        if (stored.articleId !== article.id || !article.attachmentIds.includes(stored.id))
+          throw new ServiceError("VALIDATION", "ความสัมพันธ์ของไฟล์แนบไม่ถูกต้อง");
+        article.attachmentIds = article.attachmentIds.filter((id) => id !== stored.id);
+        article.updatedAt = iso();
+        article.updatedBy = actor().id;
+        data.knowledgeAttachments = data.knowledgeAttachments.filter(
+          (item) => item.id !== stored.id,
+        );
+      });
+      if (
+        attachment.blobKey === knowledgeBlobKey(attachment.id) &&
+        !knowledgeBlobIsReferenced(attachment.blobKey)
+      ) {
+        await deps.files.remove(attachment.blobKey);
+      }
+    },
+    async getKnowledgeAttachment(articleId, attachmentId) {
+      await wait();
+      const user = actor();
+      const article = requireReadableArticle(articleId, user);
+      const attachment = find(db().knowledgeAttachments, attachmentId, "ไฟล์แนบ");
+      if (attachment.articleId !== article.id || !article.attachmentIds.includes(attachment.id)) {
+        throw new ServiceError("FORBIDDEN", "ท่านเข้าถึงไฟล์แนบนี้ไม่ได้");
+      }
+      return deps.files.get(attachment.blobKey);
     },
 
     async listUsers() {
@@ -678,10 +1015,7 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       const { entry, submission, node } = editableEntry(id);
 
       if (patch.scoreInput !== undefined) {
-        throw new ServiceError(
-          "FORBIDDEN",
-          "บุคลากรไม่สามารถกำหนดหรือปรับคะแนนการประเมิน",
-        );
+        throw new ServiceError("FORBIDDEN", "บุคลากรไม่สามารถกำหนดหรือปรับคะแนนการประเมิน");
       }
 
       if (patch.values !== undefined) {
@@ -689,22 +1023,13 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
 
         for (const fieldId of Object.keys(patch.values)) {
           if (!validFieldIds.has(fieldId)) {
-            throw new ServiceError(
-              "VALIDATION",
-              "พบข้อมูลช่องกรอกที่ไม่อยู่ในเกณฑ์การประเมิน",
-            );
+            throw new ServiceError("VALIDATION", "พบข้อมูลช่องกรอกที่ไม่อยู่ในเกณฑ์การประเมิน");
           }
 
           const field = node.fields.find((item) => item.id === fieldId);
 
-          if (
-            field?.type === "score" &&
-            patch.values[fieldId] !== entry.values[fieldId]
-          ) {
-            throw new ServiceError(
-              "FORBIDDEN",
-              "บุคลากรไม่สามารถแก้ไขช่องคะแนนการประเมิน",
-            );
+          if (field?.type === "score" && patch.values[fieldId] !== entry.values[fieldId]) {
+            throw new ServiceError("FORBIDDEN", "บุคลากรไม่สามารถแก้ไขช่องคะแนนการประเมิน");
           }
         }
 
@@ -719,10 +1044,7 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       touch(entry, submission.id);
       commit();
 
-      return workloadDataFromEntry(
-        entry,
-        db().workloadFacts[entry.id] ?? {},
-      );
+      return workloadDataFromEntry(entry, db().workloadFacts[entry.id] ?? {});
     },
 
     async deleteEntry(id) {

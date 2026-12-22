@@ -1,6 +1,7 @@
 import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   CalendarRange,
+  BookOpen,
   ClipboardCheck,
   FileText,
   LayoutDashboard,
@@ -30,7 +31,7 @@ import { IS_PROTOTYPE_DATA, resetPrototypeData } from "@/services";
 import { SessionProvider, useSession } from "./session";
 
 interface NavItem {
-  to: "/" | "/criteria" | "/periods" | "/my-assessment" | "/reviews";
+  to: "/" | "/criteria" | "/periods" | "/my-assessment" | "/reviews" | "/knowledge";
   label: string;
   icon: LucideIcon;
   roles: Role[];
@@ -38,6 +39,7 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { to: "/", label: "ภาพรวม", icon: LayoutDashboard, roles: ["admin", "personnel"] },
+  { to: "/knowledge", label: "ศูนย์คู่มือและประชาสัมพันธ์", icon: BookOpen, roles: ["admin", "personnel"] },
   { to: "/my-assessment", label: "แบบประเมินของฉัน", icon: FileText, roles: ["personnel"] },
   { to: "/reviews", label: "ตรวจประเมิน", icon: ClipboardCheck, roles: ["admin"] },
   { to: "/criteria", label: "เกณฑ์การประเมิน", icon: ListTree, roles: ["admin"] },

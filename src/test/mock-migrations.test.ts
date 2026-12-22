@@ -185,7 +185,7 @@ function legacyDb(db: MockDb): MockDbV1 {
   };
 }
 
-describe("V1 to V2 mock database migration", () => {
+describe("mock database migrations", () => {
   let source: MockDb;
   let v1: MockDbV1;
 
@@ -269,6 +269,10 @@ describe("V1 to V2 mock database migration", () => {
     const compatible = structuredClone(earlierV2) as unknown as Record<string, unknown>;
     delete compatible["archivedWorkloadEntries"];
     delete compatible["archivedAttachments"];
+    delete compatible["knowledgeCategories"];
+    delete compatible["knowledgeArticles"];
+    delete compatible["knowledgeAttachments"];
+    compatible["schema"] = 2;
     const upgraded = migrateMockDb(compatible);
     expect(upgraded.archivedWorkloadEntries).toEqual([]);
     expect(upgraded.archivedAttachments).toEqual([]);
@@ -393,7 +397,7 @@ describe("V1 to V2 mock database migration", () => {
     expect(storage.get(MOCK_DB_KEY)).toBe(raw);
   });
 
-  it("persists a validated V2 database when loading legacy records", async () => {
+  it("persists a validated latest database when loading legacy records", async () => {
     const kv = memoryKeyValueStore();
     const files = memoryFileStore();
     kv.set(MOCK_DB_KEY, JSON.stringify(v1));
@@ -410,11 +414,86 @@ describe("V1 to V2 mock database migration", () => {
 
     await service.listPeriods();
     const persisted = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
-    expect(persisted.schema).toBe(2);
+    expect(persisted.schema).toBe(3);
     expect(persisted.workloadEntries).toHaveLength(v1.entries.length);
     expect(persisted.legacyAssessmentSnapshots).toHaveLength(v1.entries.length);
     expect(persisted.auditEvents).toEqual(v1.auditEvents);
     expect(await files.get(attachmentId)).toBe(attachmentBlob);
+  });
+
+  it("upgrades V2 to V3 while preserving Phase 2.1 data and existing IndexedDB files", async () => {
+    const migratedV1 = migrateMockDb(frozenV1Fixture);
+    const {
+      knowledgeCategories: _categories,
+      knowledgeArticles: _articles,
+      knowledgeAttachments: _knowledgeAttachments,
+      ...v2Data
+    } = migratedV1;
+    const v2 = { ...v2Data, schema: 2 as const };
+    const kv = memoryKeyValueStore();
+    const files = memoryFileStore();
+    const raw = JSON.stringify(v2);
+    kv.set(MOCK_DB_KEY, raw);
+    const existingBlob = new Blob(["Phase 2.1 attachment"]);
+    await files.put("legacy-attachment", existingBlob);
+    const service = createMockService({
+      kv,
+      files,
+      getActorId: () => "u_rev",
+    });
+
+    await service.listPeriods();
+    const upgraded = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
+    expect(upgraded.schema).toBe(3);
+    expect(upgraded.workloadEntries).toEqual(v2.workloadEntries);
+    expect(upgraded.assessments).toEqual(v2.assessments);
+    expect(upgraded.evidenceAssessments).toEqual(v2.evidenceAssessments);
+    expect(upgraded.legacyAssessmentSnapshots).toEqual(v2.legacyAssessmentSnapshots);
+    expect(upgraded.reviewEvents).toEqual(v2.reviewEvents);
+    expect(upgraded.auditEvents).toEqual(v2.auditEvents);
+    expect(upgraded.knowledgeCategories).toEqual([]);
+    expect(upgraded.knowledgeArticles).toEqual([]);
+    expect(upgraded.knowledgeAttachments).toEqual([]);
+    expect(await files.get("legacy-attachment")).toBe(existingBlob);
+  });
+
+  it("leaves V2 data untouched when the Knowledge migration has broken references", async () => {
+    const migratedV1 = migrateMockDb(frozenV1Fixture);
+    const {
+      knowledgeCategories: _categories,
+      knowledgeArticles: _articles,
+      knowledgeAttachments: _knowledgeAttachments,
+      ...v2Data
+    } = migratedV1;
+    const invalidV2 = {
+      ...v2Data,
+      schema: 2,
+      knowledgeCategories: [],
+      knowledgeArticles: [],
+      knowledgeAttachments: [
+        {
+          id: "orphan-attachment",
+          articleId: "missing-article",
+          fileName: "orphan.pdf",
+          mimeType: "application/pdf",
+          size: 1,
+          blobKey: "knowledge:orphan",
+          uploadedAt: "2025-01-01T00:00:00.000Z",
+          uploadedBy: "legacy-person",
+        },
+      ],
+    };
+    const kv = memoryKeyValueStore();
+    const raw = JSON.stringify(invalidV2);
+    kv.set(MOCK_DB_KEY, raw);
+    const service = createMockService({
+      kv,
+      files: memoryFileStore(),
+      getActorId: () => "u_rev",
+    });
+
+    await expect(service.listPeriods()).rejects.toMatchObject({ name: "MockDbMigrationError" });
+    expect(kv.get(MOCK_DB_KEY)).toBe(raw);
   });
 
   it("returns separate Personnel and Admin read models", async () => {

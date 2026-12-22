@@ -5,6 +5,13 @@
  */
 import type { ReviewAction } from "@/domain/workflow";
 import type {
+  KnowledgeArticle,
+  KnowledgeArticleInput,
+  KnowledgeAttachment,
+  KnowledgeCategory,
+  KnowledgeCategoryInput,
+} from "@/domain/knowledge";
+import type {
   AssessmentNode,
   AssessmentVersion,
   AssessmentRecord,
@@ -138,6 +145,24 @@ export interface EntryReviewInput {
 }
 
 export interface AssessmentService {
+  // Knowledge Center
+  listCategories(): Promise<KnowledgeCategory[]>;
+  createCategory(input: KnowledgeCategoryInput): Promise<KnowledgeCategory>;
+  updateCategory(id: Id, input: KnowledgeCategoryInput): Promise<KnowledgeCategory>;
+  deleteCategory(id: Id): Promise<void>;
+  listArticles(): Promise<KnowledgeArticle[]>;
+  getArticleById(id: Id): Promise<KnowledgeArticle>;
+  createArticle(input: KnowledgeArticleInput): Promise<KnowledgeArticle>;
+  updateArticle(id: Id, patch: Partial<KnowledgeArticleInput>): Promise<KnowledgeArticle>;
+  publishArticle(id: Id): Promise<KnowledgeArticle>;
+  unpublishArticle(id: Id): Promise<KnowledgeArticle>;
+  archiveArticle(id: Id): Promise<KnowledgeArticle>;
+  setFeatured(id: Id, isFeatured: boolean): Promise<KnowledgeArticle>;
+  listKnowledgeAttachments(articleId: Id): Promise<KnowledgeAttachment[]>;
+  addKnowledgeAttachment(articleId: Id, file: File): Promise<KnowledgeAttachment>;
+  removeKnowledgeAttachment(articleId: Id, attachmentId: Id): Promise<void>;
+  getKnowledgeAttachment(articleId: Id, attachmentId: Id): Promise<Blob | null>;
+
   // People
   listUsers(): Promise<User[]>;
 

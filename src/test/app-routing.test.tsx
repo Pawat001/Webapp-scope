@@ -20,4 +20,12 @@ describe("App routing", () => {
     const matches = router.matchRoutes("/login");
     expect(matches.at(-1)?.routeId).not.toBe(rootRouteId);
   });
+
+  it("registers the Knowledge Center landing page and article details", () => {
+    const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
+    expect(router.matchRoutes("/knowledge").at(-1)?.routeId).toBe("/knowledge");
+    expect(router.matchRoutes("/knowledge/article-1").at(-1)?.routeId).toBe(
+      "/knowledge/$articleId",
+    );
+  });
 });

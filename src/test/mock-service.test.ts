@@ -13,6 +13,14 @@ import { buildSeed } from "@/services/mock/seed";
 let actorId = "u_admin";
 let service: MockAssessmentService;
 const as = (id: string) => (actorId = id);
+const richTextContent = {
+  type: "doc" as const,
+  content: [{ type: "paragraph", content: [{ type: "text", text: "Knowledge content" }] }],
+};
+
+async function createKnowledgeCategory() {
+  return service.createCategory({ name: "คู่มือ", description: "ข้อมูลอ้างอิง", sortOrder: 1 });
+}
 
 beforeEach(() => {
   actorId = "u_admin";
@@ -20,6 +28,155 @@ beforeEach(() => {
     kv: memoryKeyValueStore(),
     files: memoryFileStore(),
     getActorId: () => actorId,
+  });
+});
+
+describe("Knowledge Center service", () => {
+  it("allows Admins to create, update, and delete categories", async () => {
+    const categoryInput = {
+      name: "  ข่าวสาร  ",
+      description: "รายการข่าว",
+      sortOrder: 2,
+      id: "forged-category-id",
+      createdBy: "u_p1",
+    };
+    const category = await service.createCategory(categoryInput);
+    expect(category.name).toBe("ข่าวสาร");
+    expect(category.id).not.toBe("forged-category-id");
+    expect(category.createdBy).toBe("u_admin");
+    const updated = await service.updateCategory(category.id, {
+      name: "ประกาศ",
+      description: "ข่าวประชาสัมพันธ์",
+      sortOrder: 0,
+    });
+    expect(updated).toMatchObject({ name: "ประกาศ", description: "ข่าวประชาสัมพันธ์", sortOrder: 0 });
+    await service.deleteCategory(category.id);
+    await expect(
+      service.updateCategory(category.id, {
+        name: "ประกาศ",
+        description: "",
+        sortOrder: 0,
+      }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("refuses to delete a category referenced by any article", async () => {
+    const category = await createKnowledgeCategory();
+    await service.createArticle({
+      title: "ร่าง",
+      type: "guide",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+    await expect(service.deleteCategory(category.id)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+  });
+
+  it("restricts personnel to published articles and enforces Admin writes in the service", async () => {
+    const category = await createKnowledgeCategory();
+    const articleInput = {
+      title: "ข่าวร่าง",
+      type: "news" as const,
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: true,
+      id: "forged-article-id",
+      status: "published",
+      createdBy: "u_p1",
+    };
+    const draft = await service.createArticle(articleInput);
+    expect(draft).toMatchObject({ status: "draft", createdBy: "u_admin" });
+    expect(draft.id).not.toBe("forged-article-id");
+    const updatedDraft = await service.updateArticle(draft.id, { title: "ข่าวร่างฉบับแก้ไข" });
+    expect(updatedDraft.title).toBe("ข่าวร่างฉบับแก้ไข");
+    as("u_p1");
+    expect(await service.listArticles()).not.toContainEqual(
+      expect.objectContaining({ id: draft.id }),
+    );
+    await expect(service.getArticleById(draft.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(service.updateArticle(draft.id, { title: "แก้ไขโดยบุคลากร" })).rejects.toMatchObject(
+      {
+        code: "FORBIDDEN",
+      },
+    );
+    await expect(service.publishArticle(draft.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(service.setFeatured(draft.id, false)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+
+    as("u_admin");
+    const published = await service.publishArticle(draft.id);
+    expect(published).toMatchObject({ status: "published", isFeatured: true });
+    as("u_p1");
+    expect(await service.getArticleById(draft.id)).toEqual(published);
+    expect(await service.listCategories()).toContainEqual(
+      expect.objectContaining({ id: category.id }),
+    );
+    await expect(service.listKnowledgeAttachments(draft.id)).resolves.toEqual([]);
+
+    as("u_admin");
+    const unpublished = await service.unpublishArticle(draft.id);
+    expect(unpublished).toMatchObject({ status: "draft", publishedAt: null, isFeatured: true });
+    await service.setFeatured(draft.id, false);
+    expect((await service.getArticleById(draft.id)).isFeatured).toBe(false);
+    as("u_p1");
+    await expect(service.getArticleById(draft.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await service.listCategories()).not.toContainEqual(
+      expect.objectContaining({ id: category.id }),
+    );
+  });
+
+  it("protects attachment ownership and keeps archived article blobs intact", async () => {
+    const files = memoryFileStore();
+    service = createMockService({
+      kv: memoryKeyValueStore(),
+      files,
+      getActorId: () => actorId,
+    });
+    const category = await createKnowledgeCategory();
+    const first = await service.createArticle({
+      title: "เอกสารหนึ่ง",
+      type: "document",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+    const second = await service.createArticle({
+      title: "เอกสารสอง",
+      type: "document",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+    const file = new File(["safe knowledge file"], "guide.pdf", { type: "application/pdf" });
+    const attachment = await service.addKnowledgeAttachment(first.id, file);
+    expect(await service.getKnowledgeAttachment(first.id, attachment.id)).toBe(file);
+    await expect(service.removeKnowledgeAttachment(second.id, attachment.id)).rejects.toMatchObject(
+      {
+        code: "VALIDATION",
+      },
+    );
+    await expect(service.getKnowledgeAttachment(second.id, attachment.id)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+
+    await service.archiveArticle(first.id);
+    expect((await service.getArticleById(first.id)).attachmentIds).toContain(attachment.id);
+    expect(await files.get(attachment.blobKey)).toBe(file);
+    as("u_p1");
+    await expect(service.getArticleById(first.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    as("u_admin");
+    await service.removeKnowledgeAttachment(first.id, attachment.id);
+    expect(await files.get(attachment.blobKey)).toBeNull();
+  });
+
+  it("requires a signed-in user for Knowledge reads", async () => {
+    actorId = "";
+    await expect(service.listCategories()).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(service.listArticles()).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(service.getArticleById("missing")).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });
 
