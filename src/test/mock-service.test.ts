@@ -15,6 +15,20 @@ beforeEach(() => {
   });
 });
 
+describe("audit access", () => {
+  it("allows Admins to read audit events and denies Personnel without changing the events", async () => {
+    as("u_admin");
+    const before = await service.listAudit(1000);
+    expect(before.length).toBeGreaterThan(0);
+
+    as("u_p1");
+    await expect(service.listAudit(1000)).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    as("u_admin");
+    expect(await service.listAudit(1000)).toEqual(before);
+  });
+});
+
 describe("criteria protection and versions", () => {
   it("archives a criterion that has submissions instead of deleting it, and can restore it", async () => {
     const result = await service.removeNode("n_research_pub");

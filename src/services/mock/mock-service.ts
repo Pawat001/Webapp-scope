@@ -779,6 +779,7 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
 
     async listAudit(limit) {
       await wait();
+      requireRole("admin");
       return copy(db().auditEvents.slice(0, limit));
     },
   };
