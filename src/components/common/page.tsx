@@ -1,0 +1,160 @@
+import { AlertTriangle, Check, Loader2, type LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
+import { Navigate } from "@tanstack/react-router";
+import { useSession } from "@/app/session";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import type { Role } from "@/domain/types";
+import { cn } from "@/lib/utils";
+
+export function PageHeader({
+  title,
+  description,
+  actions,
+}: {
+  title: string;
+  description?: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+      <div className="min-w-0">
+        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        {description && (
+          <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{description}</p>
+        )}
+      </div>
+      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+    </div>
+  );
+}
+
+export function EmptyState({
+  icon: Icon,
+  title,
+  description,
+  action,
+  className,
+}: {
+  icon: LucideIcon;
+  title: string;
+  description?: ReactNode;
+  action?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex flex-col items-center px-6 py-12 text-center", className)}>
+      <span className="flex size-11 items-center justify-center rounded-full bg-primary-soft text-primary">
+        <Icon className="size-5" aria-hidden />
+      </span>
+      <p className="mt-3 text-sm font-medium">{title}</p>
+      {description && <p className="mt-1 max-w-md text-sm text-muted-foreground">{description}</p>}
+      {action && <div className="mt-4">{action}</div>}
+    </div>
+  );
+}
+
+export function LoadingBlock({ rows = 5 }: { rows?: number }) {
+  return (
+    <div className="surface space-y-3 p-5" role="status" aria-label="กำลังโหลดข้อมูล">
+      {Array.from({ length: rows }, (_, i) => (
+        <Skeleton key={i} className={cn("h-5", i % 3 === 0 ? "w-2/3" : "w-full")} />
+      ))}
+    </div>
+  );
+}
+
+export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div className="surface" role="alert">
+      <EmptyState
+        icon={AlertTriangle}
+        title="โหลดข้อมูลไม่สำเร็จ"
+        description={message}
+        action={
+          onRetry && (
+            <Button variant="outline" onClick={onRetry}>
+              ลองอีกครั้ง
+            </Button>
+          )
+        }
+      />
+    </div>
+  );
+}
+
+export type SaveState = "idle" | "saving" | "saved" | "error";
+
+export function SaveIndicator({ state }: { state: SaveState }) {
+  if (state === "idle") return null;
+  return (
+    <span
+      role="status"
+      className={cn(
+        "inline-flex items-center gap-1.5 text-xs",
+        state === "error" ? "text-destructive" : "text-muted-foreground",
+      )}
+    >
+      {state === "saving" && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+      {state === "saved" && <Check className="size-3.5 text-success" aria-hidden />}
+      {state === "error" && <AlertTriangle className="size-3.5" aria-hidden />}
+      {state === "saving" ? "กำลังบันทึก…" : state === "saved" ? "บันทึกแล้ว" : "บันทึกไม่สำเร็จ"}
+    </span>
+  );
+}
+
+export function StatCard({
+  label,
+  value,
+  hint,
+  tone,
+}: {
+  label: string;
+  value: ReactNode;
+  hint?: ReactNode;
+  tone?: "brand";
+}) {
+  return (
+    <div className={cn("surface p-4", tone === "brand" && "border-primary/25 bg-primary-soft")}>
+      <p className="text-xs font-medium text-muted-foreground">{label}</p>
+      <p className="tabular mt-1 text-2xl font-semibold tracking-tight">{value}</p>
+      {hint && <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+/** UI route guard. The API/service must still enforce every permission. */
+export function RoleGate({ roles, children }: { roles: Role[]; children: ReactNode }) {
+  const { user, isLoading } = useSession();
+  if (isLoading) return <LoadingBlock />;
+  if (!user) return <Navigate to="/login" />;
+  if (roles.includes(user.role)) return <>{children}</>;
+  return <Navigate to="/" />;
+}
+
+export function SectionCard({
+  title,
+  description,
+  actions,
+  children,
+  className,
+}: {
+  title: string;
+  description?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={cn("surface overflow-hidden", className)}>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5">
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold">{title}</h2>
+          {description && <p className="text-xs text-muted-foreground">{description}</p>}
+        </div>
+        {actions}
+      </div>
+      {children}
+    </section>
+  );
+}
