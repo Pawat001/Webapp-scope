@@ -1072,6 +1072,32 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
                 ),
               }))
           : [];
+      const activeAttachmentIds = new Set(
+        entries.flatMap((entry) => entry.attachments.map((attachment) => attachment.id)),
+      );
+      const latestEvidenceAssessments = new Map<
+        Id,
+        PersonnelWorkloadView["evidenceAssessments"][number] & { cycle: number }
+      >();
+      for (const assessment of data.evidenceAssessments) {
+        if (
+          assessment.submissionId !== id ||
+          !activeAttachmentIds.has(assessment.attachmentId)
+        )
+          continue;
+        const previous = latestEvidenceAssessments.get(assessment.attachmentId);
+        if (!previous || assessment.cycle > previous.cycle) {
+          latestEvidenceAssessments.set(assessment.attachmentId, {
+            attachmentId: assessment.attachmentId,
+            status: assessment.status,
+            reason:
+              assessment.status === "rejected" || assessment.status === "revision"
+                ? assessment.reason
+                : "",
+            cycle: assessment.cycle,
+          });
+        }
+      }
       return copy({
         submission,
         period: find(data.periods, submission.periodId, "รอบการประเมิน"),
@@ -1084,6 +1110,9 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
           ),
         ),
         revisionRequests,
+        evidenceAssessments: [...latestEvidenceAssessments.values()].map(
+          ({ attachmentId, status, reason }) => ({ attachmentId, status, reason }),
+        ),
       });
     },
     async getAdminAssessmentView(id): Promise<AdminAssessmentView> {

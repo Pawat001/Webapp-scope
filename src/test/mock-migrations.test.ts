@@ -513,7 +513,7 @@ describe("mock database migrations", () => {
     expect(personnel.entries[0]).not.toHaveProperty("scoreInput");
     expect(personnel.entries[0]).not.toHaveProperty("review");
     expect(personnel).not.toHaveProperty("assessments");
-    expect(personnel).not.toHaveProperty("evidenceAssessments");
+    expect(personnel.evidenceAssessments).toEqual([]);
     expect(personnel).not.toHaveProperty("history");
     expect(personnel.nodes.every((node) => !("conditions" in node.notes))).toBe(true);
     expect(personnel.nodes.every((node) => !("remarks" in node.notes))).toBe(true);

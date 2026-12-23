@@ -1,5 +1,5 @@
 import type { AssessmentNode, Attachment, WorkEntry, WorkloadEntry } from "@/domain/types";
-import type { PersonnelWorkloadCriterion } from "@/services";
+import type { PersonnelEvidenceAssessment, PersonnelWorkloadCriterion } from "@/services";
 import { dataFields, displayValue } from "./entry-helpers";
 import { FileUploader } from "./file-uploader";
 import { uploadSlots } from "./slots";
@@ -25,10 +25,12 @@ export function scoreChoiceLabel(node: AssessmentNode, entry: WorkEntry): string
 export function EntryDetails({
   node,
   entry,
+  evidenceAssessments,
   onPreview,
 }: {
   node: AssessmentNode | PersonnelWorkloadCriterion;
   entry: WorkEntry | WorkloadEntry;
+  evidenceAssessments?: PersonnelEvidenceAssessment[];
   onPreview: (attachment: Attachment) => void;
 }) {
   const slots = uploadSlots(node);
@@ -86,6 +88,7 @@ export function EntryDetails({
               entryId={entry.id}
               slot={slot}
               attachments={entry.attachments}
+              evidenceAssessments={evidenceAssessments ?? []}
               editable={false}
               beforeChange={noop}
               onAttachments={() => undefined}

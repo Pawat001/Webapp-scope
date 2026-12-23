@@ -14,7 +14,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { formatDate, formatDateTime } from "@/domain/format";
 import type { Attachment, Id } from "@/domain/types";
 import { validateWorkloadEntry } from "@/domain/validation";
-import { canPersonnelEdit, SUBMISSION_STATUS } from "@/domain/workflow";
+import {
+  canCreateEntryInSubmission,
+  canPersonnelEdit,
+  SUBMISSION_STATUS,
+} from "@/domain/workflow";
 import { getService } from "@/services";
 import { CriterionSection } from "./criterion-section";
 import { entryTitle, groupByNode, visibleRows } from "./entry-helpers";
@@ -92,7 +96,16 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
   const complete = total - model.incomplete.length;
   const percent = total === 0 ? 0 : Math.round((complete / total) * 100);
   const corrections = workload.revisionRequests;
-  const decided = status === "approved" || status === "rejected";
+  const correctionEntryIds = new Set(corrections.map((request) => request.entryId));
+  const editableEntryIds = new Set(
+    workload.entries
+      .filter(
+        (entry) =>
+          editable && (status === "draft" || correctionEntryIds.has(entry.id)),
+      )
+      .map((entry) => entry.id),
+  );
+  const allowAdd = editable && canCreateEntryInSubmission(status);
 
   const goTo = (entryId: Id) => {
     const entry = workload.entries.find((e) => e.id === entryId);
@@ -163,7 +176,7 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
           <p className="text-xs font-medium text-muted-foreground">สถานะ</p>
           <div className="mt-1.5"><SubmissionStatusBadge status={status} /></div>
           <p className="mt-1.5 text-xs text-muted-foreground">
-            {workload.period.status === "closed" && !decided ? "รอบการประเมินนี้ปิดแล้ว" : SUBMISSION_STATUS[status].hint}
+            {workload.period.status === "closed" ? "รอบการประเมินนี้ปิดแล้ว" : SUBMISSION_STATUS[status].hint}
           </p>
         </div>
         <div className="surface p-4">
@@ -219,7 +232,9 @@ export function WorkloadPage({ periodParam, onPeriodChange }: Props) {
                       number={row.number}
                       depth={row.depth}
                       entries={model.byNode.get(row.node.id) ?? []}
-                      editable={editable}
+                      editableEntryIds={editableEntryIds}
+                      allowAdd={allowAdd}
+                      evidenceAssessments={workload.evidenceAssessments}
                       showErrors={showErrors}
                       openEntryId={openEntryId}
                       editor={editor}

@@ -96,7 +96,14 @@ export interface RevisionRequest {
   cycle: number;
 }
 
-/** Safe read model for Personnel screens; contains no assessment data. */
+export interface PersonnelEvidenceAssessment {
+  attachmentId: Id;
+  status: EvidenceAssessmentStatus;
+  /** Exposed only when the evidence did not pass. */
+  reason: string;
+}
+
+/** Safe read model for Personnel screens; contains no scores or internal review data. */
 export interface PersonnelWorkloadView {
   submission: Submission;
   period: EvaluationPeriod;
@@ -104,6 +111,7 @@ export interface PersonnelWorkloadView {
   nodes: PersonnelWorkloadCriterion[];
   entries: WorkloadEntry[];
   revisionRequests: RevisionRequest[];
+  evidenceAssessments: PersonnelEvidenceAssessment[];
 }
 
 /** Full review read model for Admin-facing screens. */

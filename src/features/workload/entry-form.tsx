@@ -1,7 +1,7 @@
 import { FormField } from "@/components/common/form-field";
 import { Textarea } from "@/components/ui/textarea";
 import type { Attachment, WorkloadEntry } from "@/domain/types";
-import type { PersonnelWorkloadCriterion } from "@/services";
+import type { PersonnelEvidenceAssessment, PersonnelWorkloadCriterion } from "@/services";
 import { validateWorkloadEntry } from "@/domain/validation";
 import { DynamicField } from "./dynamic-field";
 import { dataFields } from "./entry-helpers";
@@ -12,13 +12,14 @@ import type { EntryEditor } from "./use-entry-editor";
 interface Props {
   node: PersonnelWorkloadCriterion;
   entry: WorkloadEntry;
+  evidenceAssessments: PersonnelEvidenceAssessment[];
   showErrors: boolean;
   editor: EntryEditor;
   onPreview: (attachment: Attachment) => void;
 }
 
 /** Editable form for one workload entry, generated from the criterion's configuration. */
-export function EntryForm({ node, entry, showErrors, editor, onPreview }: Props) {
+export function EntryForm({ node, entry, evidenceAssessments, showErrors, editor, onPreview }: Props) {
   const issues = validateWorkloadEntry(node, entry);
   const slots = uploadSlots(node);
   const fields = dataFields(node);
@@ -53,6 +54,7 @@ export function EntryForm({ node, entry, showErrors, editor, onPreview }: Props)
               entryId={entry.id}
               slot={slot}
               attachments={entry.attachments}
+              evidenceAssessments={evidenceAssessments}
               editable
               error={showErrors ? (issues.evidence[slot.id] ?? issues.fields[slot.id]) : undefined}
               beforeChange={editor.flush}

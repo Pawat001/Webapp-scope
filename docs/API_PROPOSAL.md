@@ -111,7 +111,7 @@ Example node:
 | GET    | /periods/{id}/submissions         | admin        | `SubmissionSummary[]`; should support `?status=&q=&page=&pageSize=`                   |
 | GET    | /me/submissions                   | personnel    | Own submissions                                                                       |
 | PUT    | /periods/{id}/my-submission       | personnel    | Get or create the draft; stores the round's `versionId`                               |
-| GET    | /submissions/{id}/workload        | personnel    | Own workload view; factual values, participation facts and evidence only              |
+| GET    | /submissions/{id}/workload        | personnel    | Own workload view; factual values, participation facts, evidence files, and each file's latest status; include failure reasons only, never scores or internal reviewer data |
 | GET    | /submissions/{id}/assessment      | admin        | Admin assessment view; workload, criteria, assessments and review history             |
 | POST   | /submissions/{id}/submit          | owner        | draft -> submitted, revision_required -> resubmitted; 422 when entries are incomplete |
 | POST   | /submissions/{id}/entries         | owner        | `{ nodeId }` -> `WorkloadEntry`                                                       |

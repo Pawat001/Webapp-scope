@@ -4,7 +4,7 @@ import { ToneBadge } from "@/components/common/status-badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { Attachment, Id, WorkloadEntry } from "@/domain/types";
-import type { PersonnelWorkloadCriterion } from "@/services";
+import type { PersonnelEvidenceAssessment, PersonnelWorkloadCriterion } from "@/services";
 import { validateWorkloadEntry } from "@/domain/validation";
 import { cn } from "@/lib/utils";
 import { CriterionGuide } from "./criterion-guide";
@@ -18,7 +18,9 @@ interface Props {
   number: string;
   depth: number;
   entries: WorkloadEntry[];
-  editable: boolean;
+  editableEntryIds: ReadonlySet<Id>;
+  allowAdd: boolean;
+  evidenceAssessments: PersonnelEvidenceAssessment[];
   showErrors: boolean;
   openEntryId: Id | null;
   editor: EntryEditor;
@@ -28,9 +30,10 @@ interface Props {
 }
 
 /** One criterion in the staff form: its guidance and a table of the entries recorded under it. */
-export function CriterionSection({ node, number, depth, entries, editable, showErrors, openEntryId, editor, onOpenEntry, onDeleteEntry, onPreview }: Props) {
+export function CriterionSection({ node, number, depth, entries, editableEntryIds, allowAdd, evidenceAssessments, showErrors, openEntryId, editor, onOpenEntry, onDeleteEntry, onPreview }: Props) {
   const Heading = depth <= 1 ? "h3" : "h4";
-  const canAdd = editable && node.status === "active" && (node.allowMultipleEntries || entries.length === 0);
+  const canAdd = allowAdd && node.status === "active" && (node.allowMultipleEntries || entries.length === 0);
+  const hasEditableEntries = entries.some((entry) => editableEntryIds.has(entry.id));
   const add = async () => {
     const entry = await editor.addEntry(node.id);
     if (entry) onOpenEntry(entry.id);
@@ -74,12 +77,13 @@ export function CriterionSection({ node, number, depth, entries, editable, showE
                 <TableHead className="w-10"><span className="sr-only">ขยาย</span></TableHead>
                 <TableHead>รายการ</TableHead>
                 <TableHead className="w-36">ข้อมูล</TableHead>
-                {editable && <TableHead className="w-12"><span className="sr-only">ลบ</span></TableHead>}
+                {hasEditableEntries && <TableHead className="w-12"><span className="sr-only">ลบ</span></TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
               {entries.map((entry, index) => {
                 const open = openEntryId === entry.id;
+                const entryEditable = editableEntryIds.has(entry.id);
                 const title = entryTitle(node, entry, index);
                 const missing = validateWorkloadEntry(node, entry).count;
                 return (
@@ -94,22 +98,24 @@ export function CriterionSection({ node, number, depth, entries, editable, showE
                       <TableCell>
                         {missing === 0 ? <ToneBadge tone="success">ครบถ้วน</ToneBadge> : <ToneBadge tone="warning">ขาด {missing} รายการ</ToneBadge>}
                       </TableCell>
-                      {editable && (
+                      {hasEditableEntries && (
                         <TableCell className="py-1.5">
-                          <Button variant="ghost" size="icon" className="size-8 text-destructive hover:text-destructive" aria-label={`ลบ ${title}`} onClick={(e) => { e.stopPropagation(); onDeleteEntry(entry, title); }}>
-                            <Trash2 />
-                          </Button>
+                          {entryEditable && (
+                            <Button variant="ghost" size="icon" className="size-8 text-destructive hover:text-destructive" aria-label={`ลบ ${title}`} onClick={(e) => { e.stopPropagation(); onDeleteEntry(entry, title); }}>
+                              <Trash2 />
+                            </Button>
+                          )}
                         </TableCell>
                       )}
                     </TableRow>
                     {open && (
                       <TableRow className="hover:bg-transparent">
-                        <TableCell colSpan={editable ? 4 : 3} className="bg-card p-0">
+                        <TableCell colSpan={hasEditableEntries ? 4 : 3} className="bg-card p-0">
                           <div className="space-y-4 border-l-2 border-primary px-5 py-5">
-                            {editable ? (
-                              <EntryForm node={node} entry={entry} showErrors={showErrors} editor={editor} onPreview={onPreview} />
+                            {entryEditable ? (
+                              <EntryForm node={node} entry={entry} evidenceAssessments={evidenceAssessments} showErrors={showErrors} editor={editor} onPreview={onPreview} />
                             ) : (
-                              <EntryDetails node={node} entry={entry} onPreview={onPreview} />
+                              <EntryDetails node={node} entry={entry} evidenceAssessments={evidenceAssessments} onPreview={onPreview} />
                             )}
                           </div>
                         </TableCell>
@@ -123,7 +129,7 @@ export function CriterionSection({ node, number, depth, entries, editable, showE
         </div>
       )}
 
-      {entries.length === 0 && !editable && <p className="mt-3 text-sm text-muted-foreground">ไม่มีรายการ</p>}
+      {entries.length === 0 && !canAdd && <p className="mt-3 text-sm text-muted-foreground">ไม่มีรายการ</p>}
       {canAdd && (
         <Button variant={entries.length === 0 ? "outline" : "ghost"} size="sm" className="mt-3" onClick={() => void add()} aria-label={`เพิ่มรายการใน ${node.title}`}>
           <Plus /> {entries.length === 0 ? "เพิ่มรายการ" : "เพิ่มอีกรายการ"}

@@ -7,9 +7,11 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { formatBytes } from "@/domain/format";
 import type { Attachment, Id } from "@/domain/types";
+import type { PersonnelEvidenceAssessment } from "@/services";
 import { acceptedExtensions, describeAccept, validateFile, type FileRule } from "@/domain/validation";
 import { cn } from "@/lib/utils";
 import { getService } from "@/services";
+import { ToneBadge } from "@/components/common/status-badge";
 
 export interface UploadSlot extends FileRule {
   id: Id;
@@ -23,6 +25,7 @@ interface Props {
   entryId: Id;
   slot: UploadSlot;
   attachments: Attachment[];
+  evidenceAssessments: PersonnelEvidenceAssessment[];
   editable: boolean;
   error?: string | undefined;
   /** Called before any file call so unsaved typing is stored first. */
@@ -31,10 +34,18 @@ interface Props {
   onPreview: (attachment: Attachment) => void;
 }
 
-function AttachmentRow({ entryId, attachment, editable, onAttachments, onPreview, beforeChange }: { entryId: Id; attachment: Attachment } & Pick<Props, "editable" | "onAttachments" | "onPreview" | "beforeChange">) {
+function AttachmentRow({ entryId, attachment, evidenceAssessment, editable, onAttachments, onPreview, beforeChange }: { entryId: Id; attachment: Attachment; evidenceAssessment?: PersonnelEvidenceAssessment | undefined } & Pick<Props, "editable" | "onAttachments" | "onPreview" | "beforeChange">) {
   const [description, setDescription] = useState(attachment.description);
   const [busy, setBusy] = useState(false);
   const Icon = attachment.mime.startsWith("image/") ? ImageIcon : FileText;
+  const evidenceStatus = evidenceAssessment
+    ? {
+        pending: { label: "รอตรวจ", tone: "neutral" as const },
+        verified: { label: "ผ่าน", tone: "success" as const },
+        rejected: { label: "ไม่ผ่าน", tone: "danger" as const },
+        revision: { label: "ขอแก้ไข", tone: "warning" as const },
+      }[evidenceAssessment.status]
+    : null;
   const call = async (work: () => Promise<{ attachments: Attachment[] }>) => {
     setBusy(true);
     try {
@@ -53,6 +64,15 @@ function AttachmentRow({ entryId, attachment, editable, onAttachments, onPreview
           {attachment.name}
         </button>
         <p className="text-xs text-muted-foreground">{formatBytes(attachment.size)}{!editable && attachment.description ? ` · ${attachment.description}` : ""}</p>
+        {evidenceStatus && (
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <ToneBadge tone={evidenceStatus.tone}>{evidenceStatus.label}</ToneBadge>
+            {(evidenceAssessment?.status === "rejected" || evidenceAssessment?.status === "revision") &&
+              evidenceAssessment.reason && (
+                <p className="text-xs text-muted-foreground">เหตุผล: {evidenceAssessment.reason}</p>
+              )}
+          </div>
+        )}
       </div>
       {editable && (
         <Input
@@ -75,7 +95,7 @@ function AttachmentRow({ entryId, attachment, editable, onAttachments, onPreview
 }
 
 /** One upload box: validates type and size, shows progress, lists and previews attached files. */
-export function FileUploader({ entryId, slot, attachments, editable, error, beforeChange, onAttachments, onPreview }: Props) {
+export function FileUploader({ entryId, slot, attachments, evidenceAssessments, editable, error, beforeChange, onAttachments, onPreview }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const [progress, setProgress] = useState<{ name: string; percent: number } | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
@@ -123,7 +143,7 @@ export function FileUploader({ entryId, slot, attachments, editable, error, befo
       {mine.length > 0 && (
         <ul className="divide-y rounded-md border bg-card">
           {mine.map((a) => (
-            <AttachmentRow key={a.id} entryId={entryId} attachment={a} editable={editable} beforeChange={beforeChange} onAttachments={onAttachments} onPreview={onPreview} />
+            <AttachmentRow key={a.id} entryId={entryId} attachment={a} evidenceAssessment={evidenceAssessments.find((assessment) => assessment.attachmentId === a.id)} editable={editable} beforeChange={beforeChange} onAttachments={onAttachments} onPreview={onPreview} />
           ))}
         </ul>
       )}

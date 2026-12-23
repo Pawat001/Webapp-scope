@@ -822,6 +822,15 @@ describe("Phase 2.2 — period lifecycle, authorization, workflow, scoring, evid
       status: "revision",
       reason: "เอกสารไม่ชัด",
     });
+    as("u_p2");
+    const failedEvidenceView = await service.getPersonnelWorkloadView("sub_p2");
+    expect(failedEvidenceView.evidenceAssessments).toContainEqual({
+      attachmentId: p2Course.attachments[0].id,
+      status: "revision",
+      reason: "เอกสารไม่ชัด",
+    });
+
+    as("u_admin");
     const second = await service.reviewEvidence({
       submissionId: "sub_p2",
       entryId: p2Course.id,
@@ -843,7 +852,22 @@ describe("Phase 2.2 — period lifecycle, authorization, workflow, scoring, evid
 
     as("u_p2");
     const personnelView = await service.getPersonnelWorkloadView("sub_p2");
-    expect(personnelView).not.toHaveProperty("evidenceAssessments");
+    expect(personnelView.evidenceAssessments).toEqual([
+      {
+        attachmentId: p2Course.attachments[0].id,
+        status: "verified",
+        reason: "",
+      },
+    ]);
+    expect(JSON.stringify(personnelView.evidenceAssessments)).not.toContain("u_admin");
+    expect(personnelView.evidenceAssessments[0]).not.toHaveProperty("assessedAt");
+    expect(personnelView.evidenceAssessments[0]).not.toHaveProperty("reviewerId");
+
+    as("u_p1");
+    const otherPersonnelView = await service.getPersonnelWorkloadView("sub_p1");
+    expect(otherPersonnelView.evidenceAssessments).not.toContainEqual(
+      expect.objectContaining({ attachmentId: p2Course.attachments[0].id }),
+    );
   });
 
   it("records actor, action, target, and timestamp in audit history for key events", async () => {
