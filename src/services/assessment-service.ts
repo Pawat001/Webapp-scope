@@ -21,6 +21,7 @@ import type {
   EntryDecision,
   EntryScoreInput,
   EvidenceAssessment,
+  EvidenceAssessmentStatus,
   EvaluationPeriod,
   FieldType,
   FieldValue,
@@ -144,6 +145,14 @@ export interface EntryReviewInput {
   comment: string;
 }
 
+export interface EvidenceReviewInput {
+  submissionId: Id;
+  entryId: Id;
+  attachmentId: Id;
+  status: EvidenceAssessmentStatus;
+  reason: string;
+}
+
 export interface AssessmentService {
   // Knowledge Center
   listCategories(): Promise<KnowledgeCategory[]>;
@@ -229,6 +238,7 @@ export interface AssessmentService {
   // Review
   applyReviewAction(submissionId: Id, action: ReviewAction, comment: string): Promise<Submission>;
   reviewEntry(entryId: Id, input: EntryReviewInput): Promise<WorkEntry>;
+  reviewEvidence(input: EvidenceReviewInput): Promise<EvidenceAssessment>;
   addReviewComment(submissionId: Id, comment: string): Promise<ReviewEvent>;
 
   // Activity

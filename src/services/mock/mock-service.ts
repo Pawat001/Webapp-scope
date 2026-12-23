@@ -3,7 +3,12 @@
  * This is NOT a backend: data lives only in the current browser.
  */
 import { createNode as makeNode, newId, pendingReview } from "@/domain/factories";
-import { computeEntryScore, computeTotals, grandTotal } from "@/domain/scoring";
+import {
+  computeEntryScore,
+  computeTotals,
+  grandTotal,
+  validateApprovedScore,
+} from "@/domain/scoring";
 import {
   cloneNodes,
   descendantIds,
@@ -16,7 +21,11 @@ import {
 import type {
   AssessmentNode,
   AuditArea,
+  EntryDecision,
+  EvidenceAssessment,
+  EvidenceAssessmentStatus,
   Id,
+  PeriodStatus,
   ReviewEvent,
   Role,
   User,
@@ -33,19 +42,26 @@ import {
 import {
   evidenceRule,
   fileRuleForField,
+  isFileField,
+  validateFieldInput,
   validateFile,
   validateWorkloadEntry,
 } from "@/domain/validation";
 import {
   applyReviewAction,
+  canCorrectEntry,
+  canCreateEntryInSubmission,
   canPersonnelEdit,
   canReviewEntries,
+  isPeriodOpenForPersonnelWrites,
   statusAfterSubmit,
 } from "@/domain/workflow";
 import {
   ServiceError,
   type AdminAssessmentView,
   type AssessmentService,
+  type EvidenceReviewInput,
+  type PeriodInput,
   type PersonnelWorkloadCriterion,
   type PersonnelWorkloadField,
   type PersonnelWorkloadView,
@@ -73,12 +89,18 @@ export interface MockServiceDeps {
   now?: () => number;
 }
 
-export interface MockAssessmentService extends AssessmentService {
-  /** Restores the original sample data. */
-  reset(): Promise<void>;
+const serviceResetters = new WeakMap<AssessmentService, () => Promise<void>>();
+
+/** Admin-only reset helper for prototype storage; never exposed on AssessmentService. */
+export async function resetMockService(service: AssessmentService): Promise<void> {
+  const resetter = serviceResetters.get(service);
+  if (!resetter) {
+    throw new ServiceError("UNKNOWN", "ไม่พบบริการสำหรับคืนค่าข้อมูล");
+  }
+  await resetter();
 }
 
-export function createMockService(deps: MockServiceDeps): MockAssessmentService {
+export function createMockService(deps: MockServiceDeps): AssessmentService {
   const now = deps.now ?? (() => Date.now());
   const iso = () => new Date(now()).toISOString();
   const delay = deps.delayMs ?? 0;
@@ -141,9 +163,42 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     if (!roles.includes(user.role)) throw new ServiceError("FORBIDDEN", "ท่านไม่มีสิทธิ์ดำเนินการนี้");
     return user;
   };
-  const audit = (area: AuditArea, message: string) => {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  const assertNoForgedIdentity = (payload: Record<string, unknown>, expectedOwnerId?: Id) => {
+    if ("role" in payload && payload["role"] !== undefined) {
+      throw new ServiceError("FORBIDDEN", "ไม่สามารถระบุบทบาทผู้ใช้งานในคำขอได้");
+    }
+    if ("actorId" in payload && payload["actorId"] !== undefined) {
+      throw new ServiceError("FORBIDDEN", "ไม่สามารถระบุผู้ดำเนินการแทนระบบได้");
+    }
+    if ("reviewerId" in payload && payload["reviewerId"] !== undefined) {
+      throw new ServiceError("FORBIDDEN", "ไม่สามารถระบุผู้ตรวจแทนระบบได้");
+    }
+    if (
+      "userId" in payload &&
+      payload["userId"] !== undefined &&
+      (expectedOwnerId === undefined || payload["userId"] !== expectedOwnerId)
+    ) {
+      throw new ServiceError("FORBIDDEN", "ไม่สามารถระบุเจ้าของข้อมูลแทนระบบได้");
+    }
+  };
+  const audit = (
+    area: AuditArea,
+    message: string,
+    meta?: { action?: string; targetType?: string; targetId?: Id },
+  ) => {
     const list = db().auditEvents;
-    list.unshift({ id: newId("aud"), actorId: actor().id, area, message, at: iso() });
+    list.unshift({
+      id: newId("aud"),
+      actorId: actor().id,
+      area,
+      ...(meta?.action ? { action: meta.action } : {}),
+      ...(meta?.targetType ? { targetType: meta.targetType } : {}),
+      ...(meta?.targetId ? { targetId: meta.targetId } : {}),
+      message,
+      at: iso(),
+    });
     list.length = Math.min(list.length, 200);
   };
   const find = <T extends { id: Id }>(list: T[], id: Id, what: string): T => {
@@ -266,18 +321,66 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     return full;
   };
 
+  const validatePeriodInput = (input: unknown): PeriodInput => {
+    if (!isRecord(input)) {
+      throw new ServiceError("VALIDATION", "ข้อมูลรอบการประเมินไม่ถูกต้อง");
+    }
+    assertNoForgedIdentity(input);
+    if (
+      typeof input["name"] !== "string" ||
+      input["name"].trim().length === 0 ||
+      typeof input["startDate"] !== "string" ||
+      input["startDate"].trim().length === 0 ||
+      typeof input["endDate"] !== "string" ||
+      input["endDate"].trim().length === 0 ||
+      typeof input["versionId"] !== "string" ||
+      input["versionId"].trim().length === 0
+    ) {
+      throw new ServiceError("VALIDATION", "ข้อมูลรอบการประเมินไม่ครบถ้วน");
+    }
+    if (input["endDate"] < input["startDate"]) {
+      throw new ServiceError("VALIDATION", "วันสิ้นสุดต้องอยู่หลังวันเริ่มต้น");
+    }
+    return {
+      name: input["name"].trim(),
+      startDate: input["startDate"],
+      endDate: input["endDate"],
+      versionId: input["versionId"],
+    };
+  };
+  const validateSubmissionContext = (submissionId: Id) => {
+    const data = db();
+    const submission = find(data.submissions, submissionId, "แบบประเมิน");
+    const period = find(data.periods, submission.periodId, "รอบการประเมิน");
+    const version = find(data.versions, submission.versionId, "ฉบับเกณฑ์");
+    const owner = find(data.users, submission.userId, "ผู้ใช้");
+    if (submission.versionId !== period.versionId) {
+      throw new ServiceError("CONFLICT", "ฉบับเกณฑ์ของแบบประเมินไม่ตรงกับรอบการประเมิน");
+    }
+    return { submission, period, version, owner };
+  };
+
   /** Loads an entry and checks that the current staff member may still edit it. */
   const editableEntry = (entryId: Id) => {
-    requireRole("personnel");
+    const personnel = requireRole("personnel");
     const entry = find(db().entries, entryId, "รายการภาระงาน");
-    const submission = find(db().submissions, entry.submissionId, "แบบประเมิน");
-    if (submission.userId !== actor().id)
+    const { submission, period } = validateSubmissionContext(entry.submissionId);
+    if (submission.userId !== personnel.id)
       throw new ServiceError("FORBIDDEN", "ท่านแก้ไขได้เฉพาะแบบประเมินของตนเอง");
+    if (!isPeriodOpenForPersonnelWrites(period.status)) {
+      throw new ServiceError("CONFLICT", "รอบการประเมินนี้ไม่ได้เปิดรับข้อมูล จึงแก้ไขไม่ได้");
+    }
     if (!canPersonnelEdit(submission.status)) {
       throw new ServiceError("CONFLICT", "แบบประเมินนี้ส่งแล้ว จึงแก้ไขไม่ได้");
     }
+    if (!canCorrectEntry(submission.status, entry.review.decision)) {
+      throw new ServiceError("CONFLICT", "แก้ไขได้เฉพาะรายการที่ผู้ตรวจส่งกลับมาให้แก้ไขเท่านั้น");
+    }
     const node = find(db().nodes, entry.nodeId, "เกณฑ์");
-    return { entry, submission, node };
+    if (node.versionId !== submission.versionId) {
+      throw new ServiceError("VALIDATION", "เกณฑ์ไม่ตรงกับฉบับของแบบประเมิน");
+    }
+    return { entry, submission, period, node };
   };
   const touch = (entry: WorkEntry, submissionId: Id) => {
     entry.updatedAt = iso();
@@ -292,13 +395,7 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     });
   };
 
-  const service: MockAssessmentService = {
-    async reset() {
-      persistedCache = buildSeed(now());
-      cache = hydrateMockDb(persistedCache);
-      commit();
-    },
-
+  const service: AssessmentService = {
     async listCategories() {
       await wait();
       const user = actor();
@@ -565,53 +662,80 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     // ---- Rounds ----
     async listPeriods() {
       await wait();
+      actor();
       return copy(db().periods).sort((a, b) => b.startDate.localeCompare(a.startDate));
     },
     async createPeriod(input) {
       await wait();
       requireRole("admin");
-      find(db().versions, input.versionId, "ฉบับเกณฑ์");
-      if (input.endDate < input.startDate)
-        throw new ServiceError("VALIDATION", "วันสิ้นสุดต้องอยู่หลังวันเริ่มต้น");
-      const period = { id: newId("per"), status: "upcoming" as const, ...input };
+      const valid = validatePeriodInput(input);
+      find(db().versions, valid.versionId, "ฉบับเกณฑ์");
+      const period = { id: newId("per"), status: "upcoming" as const, ...valid };
       db().periods.push(period);
-      audit("period", `สร้างรอบการประเมิน ${period.name}`);
+      audit("period", `สร้างรอบการประเมิน ${period.name}`, {
+        action: "period.create",
+        targetType: "period",
+        targetId: period.id,
+      });
       commit();
       return copy(period);
     },
     async updatePeriod(id, input) {
       await wait();
       requireRole("admin");
+      const valid = validatePeriodInput(input);
       const period = find(db().periods, id, "รอบการประเมิน");
       if (period.status === "closed")
         throw new ServiceError("CONFLICT", "รอบการประเมินที่ปิดแล้วแก้ไขไม่ได้");
-      if (input.endDate < input.startDate)
-        throw new ServiceError("VALIDATION", "วันสิ้นสุดต้องอยู่หลังวันเริ่มต้น");
-      if (input.versionId !== period.versionId) {
+      if (valid.versionId !== period.versionId) {
         if (db().submissions.some((s) => s.periodId === id)) {
           throw new ServiceError("CONFLICT", "มีแบบประเมินในรอบนี้แล้ว จึงเปลี่ยนฉบับเกณฑ์ไม่ได้");
         }
-        find(db().versions, input.versionId, "ฉบับเกณฑ์");
+        find(db().versions, valid.versionId, "ฉบับเกณฑ์");
       }
-      Object.assign(period, input);
-      audit("period", `แก้ไขรอบการประเมิน ${period.name}`);
+      period.name = valid.name;
+      period.startDate = valid.startDate;
+      period.endDate = valid.endDate;
+      period.versionId = valid.versionId;
+      audit("period", `แก้ไขรอบการประเมิน ${period.name}`, {
+        action: "period.update",
+        targetType: "period",
+        targetId: period.id,
+      });
       commit();
       return copy(period);
     },
     async setPeriodStatus(id, status) {
       await wait();
       requireRole("admin");
-      const period = find(db().periods, id, "รอบการประเมิน");
-      if (period.status === "closed")
-        throw new ServiceError("CONFLICT", "รอบการประเมินที่ปิดแล้วเปิดใหม่ไม่ได้");
-      if (status === "open" && db().periods.some((p) => p.id !== id && p.status === "open")) {
-        throw new ServiceError("CONFLICT", "มีรอบการประเมินที่เปิดอยู่แล้ว กรุณาปิดรอบนั้นก่อน");
+      const validStatuses: PeriodStatus[] = ["upcoming", "open", "closed"];
+      if (!validStatuses.includes(status)) {
+        throw new ServiceError("VALIDATION", "สถานะรอบการประเมินไม่ถูกต้อง");
       }
+      const period = find(db().periods, id, "รอบการประเมิน");
+      const previousStatus = period.status;
       period.status = status;
-      audit(
-        "period",
-        `${status === "open" ? "เปิด" : status === "closed" ? "ปิด" : "ตั้งเป็นรอบถัดไป:"}รอบการประเมิน ${period.name}`,
-      );
+      const action =
+        previousStatus === "closed" && status === "open"
+          ? "period.reopen"
+          : status === "open"
+            ? "period.open"
+            : status === "closed"
+              ? "period.close"
+              : "period.set_upcoming";
+      const label =
+        action === "period.reopen"
+          ? "เปิดรอบการประเมินอีกครั้ง"
+          : status === "open"
+            ? "เปิดรอบการประเมิน"
+            : status === "closed"
+              ? "ปิดรอบการประเมิน"
+              : "ตั้งเป็นรอบถัดไป: รอบการประเมิน";
+      audit("period", `${label} ${period.name}`, {
+        action,
+        targetType: "period",
+        targetId: period.id,
+      });
       commit();
       return copy(period);
     },
@@ -623,13 +747,18 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
         throw new ServiceError("CONFLICT", "มีแบบประเมินในรอบนี้แล้ว จึงลบไม่ได้");
       }
       db().periods = db().periods.filter((p) => p.id !== id);
-      audit("period", `ลบรอบการประเมิน ${period.name}`);
+      audit("period", `ลบรอบการประเมิน ${period.name}`, {
+        action: "period.delete",
+        targetType: "period",
+        targetId: period.id,
+      });
       commit();
     },
 
     // ---- Criteria versions ----
     async listVersions() {
       await wait();
+      requireRole("admin");
       const data = db();
       return copy(data.versions)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -646,22 +775,61 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     async createVersion(input) {
       await wait();
       requireRole("admin");
-      const version = { id: newId("ver"), createdAt: iso(), ...input };
+      if (!isRecord(input)) throw new ServiceError("VALIDATION", "ข้อมูลฉบับเกณฑ์ไม่ถูกต้อง");
+      assertNoForgedIdentity(input);
+      if (
+        typeof input["name"] !== "string" ||
+        input["name"].trim().length === 0 ||
+        typeof input["note"] !== "string" ||
+        (input["basedOnVersionId"] !== null && typeof input["basedOnVersionId"] !== "string")
+      ) {
+        throw new ServiceError("VALIDATION", "ข้อมูลฉบับเกณฑ์ไม่ถูกต้อง");
+      }
+      const basedOnVersionId = input["basedOnVersionId"];
+      if (basedOnVersionId !== null) {
+        find(db().versions, basedOnVersionId, "ฉบับเกณฑ์ต้นแบบ");
+      }
+      const version = {
+        id: newId("ver"),
+        createdAt: iso(),
+        name: input["name"].trim(),
+        note: input["note"],
+        basedOnVersionId,
+      };
       db().versions.push(version);
-      if (input.basedOnVersionId) {
-        const source = versionNodes(input.basedOnVersionId).filter((n) => n.status === "active");
+      if (basedOnVersionId) {
+        const source = versionNodes(basedOnVersionId).filter((n) => n.status === "active");
         const { nodes } = cloneNodes(source, () => newId("node"), { versionId: version.id });
         db().nodes.push(...nodes);
       }
-      audit("criteria", `สร้างฉบับเกณฑ์ ${version.name}`);
+      audit("criteria", `สร้างฉบับเกณฑ์ ${version.name}`, {
+        action: "criteria.version_create",
+        targetType: "version",
+        targetId: version.id,
+      });
       commit();
       return copy(version);
     },
     async updateVersion(id, input) {
       await wait();
       requireRole("admin");
+      if (!isRecord(input)) throw new ServiceError("VALIDATION", "ข้อมูลฉบับเกณฑ์ไม่ถูกต้อง");
+      assertNoForgedIdentity(input);
+      if (
+        typeof input["name"] !== "string" ||
+        input["name"].trim().length === 0 ||
+        typeof input["note"] !== "string"
+      ) {
+        throw new ServiceError("VALIDATION", "ข้อมูลฉบับเกณฑ์ไม่ถูกต้อง");
+      }
       const version = find(db().versions, id, "ฉบับเกณฑ์");
-      Object.assign(version, input);
+      version.name = input["name"].trim();
+      version.note = input["note"];
+      audit("criteria", `แก้ไขฉบับเกณฑ์ ${version.name}`, {
+        action: "criteria.version_update",
+        targetType: "version",
+        targetId: version.id,
+      });
       commit();
       return copy(version);
     },
@@ -674,17 +842,23 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       }
       db().versions = db().versions.filter((v) => v.id !== id);
       db().nodes = db().nodes.filter((n) => n.versionId !== id);
-      audit("criteria", `ลบฉบับเกณฑ์ ${version.name}`);
+      audit("criteria", `ลบฉบับเกณฑ์ ${version.name}`, {
+        action: "criteria.version_delete",
+        targetType: "version",
+        targetId: version.id,
+      });
       commit();
     },
 
     // ---- Criteria ----
     async listNodes(versionId) {
       await wait();
+      requireRole("admin");
       return copy(versionNodes(versionId));
     },
     async getNodeUsage(versionId) {
       await wait();
+      requireRole("admin");
       const ids = new Set(versionNodes(versionId).map((n) => n.id));
       const usage: Record<Id, number> = {};
       for (const e of db().entries)
@@ -695,11 +869,30 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       await wait();
       assertEditable(versionId);
       find(db().versions, versionId, "ฉบับเกณฑ์");
-      const node = makeNode(versionId, input.parentId, input.title);
-      if (input.parentId) node.acceptsEntries = true;
-      const next = insertNode(versionNodes(versionId), node, input.parentId);
+      if (!isRecord(input)) throw new ServiceError("VALIDATION", "ข้อมูลเกณฑ์ไม่ถูกต้อง");
+      assertNoForgedIdentity(input);
+      if (
+        typeof input["title"] !== "string" ||
+        input["title"].trim().length === 0 ||
+        (input["parentId"] !== null && typeof input["parentId"] !== "string")
+      ) {
+        throw new ServiceError("VALIDATION", "ข้อมูลเกณฑ์ไม่ถูกต้อง");
+      }
+      const parentId = input["parentId"];
+      const title = input["title"].trim();
+      const existingNodes = versionNodes(versionId);
+      if (parentId !== null && !existingNodes.some((n) => n.id === parentId)) {
+        throw new ServiceError("NOT_FOUND", "ไม่พบเกณฑ์หลักในฉบับเกณฑ์นี้");
+      }
+      const node = makeNode(versionId, parentId, title);
+      if (parentId) node.acceptsEntries = true;
+      const next = insertNode(existingNodes, node, parentId);
       replaceVersionNodes(versionId, next);
-      audit("criteria", `เพิ่มเกณฑ์ "${input.title}"`);
+      audit("criteria", `เพิ่มเกณฑ์ "${title}"`, {
+        action: "criteria.node_create",
+        targetType: "node",
+        targetId: node.id,
+      });
       commit();
       return { nodes: copy(next), createdId: node.id };
     },
@@ -707,7 +900,17 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       await wait();
       const node = find(db().nodes, id, "เกณฑ์");
       assertEditable(node.versionId);
-      Object.assign(node, copy(patch));
+      if (!isRecord(patch)) throw new ServiceError("VALIDATION", "ข้อมูลเกณฑ์ไม่ถูกต้อง");
+      assertNoForgedIdentity(patch);
+      const {
+        id: _ignoredId,
+        versionId: _ignoredVersionId,
+        parentId: _ignoredParentId,
+        order: _ignoredOrder,
+        status: _ignoredStatus,
+        ...safePatch
+      } = copy(patch) as Record<string, unknown>;
+      Object.assign(node, safePatch);
       commit();
       return copy(node);
     },
@@ -725,7 +928,11 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
         );
       }
       replaceVersionNodes(node.versionId, next);
-      audit("criteria", `ย้ายเกณฑ์ "${node.title}"`);
+      audit("criteria", `ย้ายเกณฑ์ "${node.title}"`, {
+        action: "criteria.node_move",
+        targetType: "node",
+        targetId: node.id,
+      });
       commit();
       return copy(next);
     },
@@ -735,7 +942,11 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       assertEditable(node.versionId);
       const result = duplicateSubtree(versionNodes(node.versionId), id, () => newId("node"));
       replaceVersionNodes(node.versionId, result.nodes);
-      audit("criteria", `ทำสำเนาเกณฑ์ "${node.title}"`);
+      audit("criteria", `ทำสำเนาเกณฑ์ "${node.title}"`, {
+        action: "criteria.node_duplicate",
+        targetType: "node",
+        targetId: node.id,
+      });
       commit();
       return copy(result);
     },
@@ -747,7 +958,11 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       const referenced = usageOf([id, ...descendantIds(all, id)]) > 0;
       const next = referenced ? setSubtreeStatus(all, id, "archived") : removeSubtree(all, id);
       replaceVersionNodes(node.versionId, next);
-      audit("criteria", `${referenced ? "เก็บเกณฑ์เข้าคลัง" : "ลบเกณฑ์"} "${node.title}"`);
+      audit("criteria", `${referenced ? "เก็บเกณฑ์เข้าคลัง" : "ลบเกณฑ์"} "${node.title}"`, {
+        action: referenced ? "criteria.node_archive" : "criteria.node_delete",
+        targetType: "node",
+        targetId: node.id,
+      });
       commit();
       return { nodes: copy(next), outcome: referenced ? "archived" : "deleted" };
     },
@@ -755,11 +970,19 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       await wait();
       const node = find(db().nodes, id, "เกณฑ์");
       assertEditable(node.versionId);
+      if (status !== "active" && status !== "archived") {
+        throw new ServiceError("VALIDATION", "สถานะเกณฑ์ไม่ถูกต้อง");
+      }
       const next = setSubtreeStatus(versionNodes(node.versionId), id, status);
       replaceVersionNodes(node.versionId, next);
       audit(
         "criteria",
         `${status === "archived" ? "เก็บเกณฑ์เข้าคลัง" : "นำเกณฑ์กลับมาใช้"} "${node.title}"`,
+        {
+          action: status === "archived" ? "criteria.node_archive" : "criteria.node_restore",
+          targetType: "node",
+          targetId: node.id,
+        },
       );
       commit();
       return copy(next);
@@ -833,27 +1056,34 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
           ),
         }),
       );
+      const revisionRequests =
+        submission.status === "revision_required"
+          ? entries
+              .filter((entry) => entry.review.decision === "revision")
+              .map((entry) => ({
+                entryId: entry.id,
+                reason: entry.review.comment,
+                requestedAt: entry.review.decidedAt,
+                cycle: Math.max(
+                  1,
+                  ...data.assessments
+                    .filter((assessment) => assessment.workloadEntryId === entry.id)
+                    .map((assessment) => assessment.cycle),
+                ),
+              }))
+          : [];
       return copy({
         submission,
         period: find(data.periods, submission.periodId, "รอบการประเมิน"),
         version: find(data.versions, submission.versionId, "ฉบับเกณฑ์"),
         nodes,
         entries: entries.map((entry) =>
-          workloadDataFromEntry(entry, participationById.get(entry.id) ?? {}),
+          workloadDataFromEntry(
+            entry,
+            data.workloadFacts[entry.id] ?? participationById.get(entry.id) ?? {},
+          ),
         ),
-        revisionRequests: entries
-          .filter((entry) => entry.review.decision === "revision")
-          .map((entry) => ({
-            entryId: entry.id,
-            reason: entry.review.comment,
-            requestedAt: entry.review.decidedAt,
-            cycle: Math.max(
-              1,
-              ...data.assessments
-                .filter((assessment) => assessment.workloadEntryId === entry.id)
-                .map((assessment) => assessment.cycle),
-            ),
-          })),
+        revisionRequests,
       });
     },
     async getAdminAssessmentView(id): Promise<AdminAssessmentView> {
@@ -875,7 +1105,10 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
         version: find(data.versions, submission.versionId, "ฉบับเกณฑ์"),
         nodes: versionNodes(submission.versionId),
         entries: entries.map((entry) =>
-          workloadDataFromEntry(entry, participationById.get(entry.id) ?? {}),
+          workloadDataFromEntry(
+            entry,
+            data.workloadFacts[entry.id] ?? participationById.get(entry.id) ?? {},
+          ),
         ),
         archivedEntries: data.archivedWorkloadEntries.filter((entry) => entry.submissionId === id),
         historicalAttachments: data.archivedAttachments.filter((item) => item.submissionId === id),
@@ -889,15 +1122,15 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     },
     async getOrCreateSubmission(userId, periodId) {
       await wait();
-      requireRole("personnel");
-      if (userId !== actor().id)
+      const personnel = requireRole("personnel");
+      if (userId !== personnel.id)
         throw new ServiceError("FORBIDDEN", "ท่านสร้างได้เฉพาะแบบประเมินของตนเอง");
       const data = db();
+      const period = find(data.periods, periodId, "รอบการประเมิน");
       const existing = data.submissions.find((s) => s.userId === userId && s.periodId === periodId);
       if (existing) return copy(existing);
-      const period = find(data.periods, periodId, "รอบการประเมิน");
-      if (period.status !== "open")
-        throw new ServiceError("CONFLICT", "รอบการประเมินนี้ยังไม่เปิดให้กรอกข้อมูล");
+      if (!isPeriodOpenForPersonnelWrites(period.status))
+        throw new ServiceError("CONFLICT", "รอบการประเมินนี้ไม่ได้เปิดให้กรอกข้อมูล");
       // The criteria version is fixed on the submission at creation time.
       const submission = {
         id: newId("sub"),
@@ -909,6 +1142,11 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
         updatedAt: iso(),
       };
       data.submissions.push(submission);
+      audit("submission", `สร้างร่างแบบประเมินในรอบ ${period.name}`, {
+        action: "submission.create_draft",
+        targetType: "submission",
+        targetId: submission.id,
+      });
       commit();
       return copy(submission);
     },
@@ -922,17 +1160,24 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     },
     async submitSubmission(id) {
       await wait();
-      requireRole("personnel");
+      const personnel = requireRole("personnel");
       const data = db();
-      const submission = find(data.submissions, id, "แบบประเมิน");
-      if (submission.userId !== actor().id)
+      const { submission, period } = validateSubmissionContext(id);
+      if (submission.userId !== personnel.id)
         throw new ServiceError("FORBIDDEN", "ท่านส่งได้เฉพาะแบบประเมินของตนเอง");
+      if (!isPeriodOpenForPersonnelWrites(period.status)) {
+        throw new ServiceError("CONFLICT", "รอบการประเมินนี้ไม่ได้เปิดรับข้อมูล จึงส่งแบบประเมินไม่ได้");
+      }
       const entries = data.entries.filter((e) => e.submissionId === id);
       if (entries.length === 0)
         throw new ServiceError("VALIDATION", "กรุณาเพิ่มรายการภาระงานอย่างน้อย 1 รายการก่อนส่ง");
-      const incomplete = entries.filter(
-        (e) => validateWorkloadEntry(find(data.nodes, e.nodeId, "เกณฑ์"), e).count > 0,
-      );
+      const incomplete = entries.filter((e) => {
+        const node = find(data.nodes, e.nodeId, "เกณฑ์");
+        if (node.versionId !== submission.versionId) {
+          throw new ServiceError("VALIDATION", "เกณฑ์ไม่ตรงกับฉบับของแบบประเมิน");
+        }
+        return validateWorkloadEntry(node, e).count > 0;
+      });
       if (incomplete.length > 0) {
         throw new ServiceError("VALIDATION", `ยังมี ${incomplete.length} รายการที่กรอกข้อมูลไม่ครบ`);
       }
@@ -946,10 +1191,20 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       submission.status = to;
       submission.submittedAt = iso();
       submission.updatedAt = iso();
-      // Entries the reviewer sent back return to the review queue; the request stays in the history.
+      // Entries the reviewer sent back return to the review queue; unaffected entries retain their review state.
       for (const e of entries) if (e.review.decision === "revision") e.review.decision = "pending";
       pushEvent({ submissionId: id, kind: "status", fromStatus: from, toStatus: to });
-      audit("submission", to === "resubmitted" ? "ส่งแบบประเมินฉบับแก้ไข" : "ส่งแบบประเมิน");
+      audit(
+        "submission",
+        to === "resubmitted"
+          ? `ส่งแบบประเมินฉบับแก้ไข (${period.name})`
+          : `ส่งแบบประเมิน (${period.name})`,
+        {
+          action: to === "resubmitted" ? "submission.resubmit" : "submission.submit",
+          targetType: "submission",
+          targetId: id,
+        },
+      );
       commit();
       return copy(submission);
     },
@@ -957,13 +1212,17 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     // ---- Workload entries ----
     async createEntry(submissionId, nodeId) {
       await wait();
-      requireRole("personnel");
+      const personnel = requireRole("personnel");
       const data = db();
-      const submission = find(data.submissions, submissionId, "แบบประเมิน");
-      if (submission.userId !== actor().id)
+      const { submission, period } = validateSubmissionContext(submissionId);
+      if (submission.userId !== personnel.id)
         throw new ServiceError("FORBIDDEN", "ท่านแก้ไขได้เฉพาะแบบประเมินของตนเอง");
-      if (!canPersonnelEdit(submission.status))
-        throw new ServiceError("CONFLICT", "แบบประเมินนี้ส่งแล้ว จึงแก้ไขไม่ได้");
+      if (!isPeriodOpenForPersonnelWrites(period.status)) {
+        throw new ServiceError("CONFLICT", "รอบการประเมินนี้ไม่ได้เปิดรับข้อมูล จึงแก้ไขไม่ได้");
+      }
+      if (!canCreateEntryInSubmission(submission.status)) {
+        throw new ServiceError("CONFLICT", "เพิ่มรายการใหม่ได้เฉพาะเมื่อแบบประเมินอยู่ในสถานะฉบับร่าง");
+      }
       const node = find(data.nodes, nodeId, "เกณฑ์");
       if (
         node.versionId !== submission.versionId ||
@@ -981,8 +1240,10 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       const values: WorkEntry["values"] = {};
       for (const f of node.fields) {
         if (!f.defaultValue) continue;
-        if (f.type === "number" || f.type === "score") values[f.id] = Number(f.defaultValue);
-        else if (f.type === "checkbox") values[f.id] = f.defaultValue === "true";
+        if (f.type === "number" || f.type === "score") {
+          const parsed = Number(f.defaultValue);
+          if (Number.isFinite(parsed)) values[f.id] = parsed;
+        } else if (f.type === "checkbox") values[f.id] = f.defaultValue === "true";
         else if (["text", "textarea", "notes", "url", "date"].includes(f.type))
           values[f.id] = f.defaultValue;
         else if (f.type === "select" || f.type === "radio") {
@@ -1007,41 +1268,100 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       data.entries.push(entry);
       data.workloadFacts[entry.id] = {};
       touch(entry, submissionId);
+      audit("submission", `เพิ่มรายการภาระงาน ${node.title} (${entry.id})`, {
+        action: "submission.create_entry",
+        targetType: "entry",
+        targetId: entry.id,
+      });
       commit();
       return workloadDataFromEntry(entry);
     },
     async updateEntry(id, patch) {
       await wait();
       const { entry, submission, node } = editableEntry(id);
-
-      if (patch.scoreInput !== undefined) {
-        throw new ServiceError("FORBIDDEN", "บุคลากรไม่สามารถกำหนดหรือปรับคะแนนการประเมิน");
+      const rawPatch: unknown = patch;
+      if (!isRecord(rawPatch)) {
+        throw new ServiceError("VALIDATION", "ข้อมูลรายการภาระงานไม่ถูกต้อง");
+      }
+      assertNoForgedIdentity(rawPatch, submission.userId);
+      for (const key of [
+        "scoreInput",
+        "proposedScore",
+        "review",
+        "approvedScore",
+        "decidedAt",
+      ] as const) {
+        if (key in rawPatch && rawPatch[key] !== undefined) {
+          throw new ServiceError("FORBIDDEN", "บุคลากรไม่สามารถกำหนดหรือปรับคะแนนหรือผลการประเมิน");
+        }
+      }
+      if (
+        ("id" in rawPatch && rawPatch["id"] !== undefined && rawPatch["id"] !== entry.id) ||
+        ("submissionId" in rawPatch &&
+          rawPatch["submissionId"] !== undefined &&
+          rawPatch["submissionId"] !== entry.submissionId) ||
+        ("nodeId" in rawPatch &&
+          rawPatch["nodeId"] !== undefined &&
+          rawPatch["nodeId"] !== entry.nodeId)
+      ) {
+        throw new ServiceError("VALIDATION", "ข้อมูลอ้างอิงของรายการภาระงานไม่ตรงกัน");
+      }
+      if (patch.note !== undefined && typeof patch.note !== "string") {
+        throw new ServiceError("VALIDATION", "หมายเหตุไม่ถูกต้อง");
       }
 
       if (patch.values !== undefined) {
-        const validFieldIds = new Set(node.fields.map((field) => field.id));
+        const rawValues: unknown = patch.values;
+        if (!isRecord(rawValues)) {
+          throw new ServiceError("VALIDATION", "ข้อมูลช่องกรอกไม่ถูกต้อง");
+        }
+        const fieldById = new Map(node.fields.map((field) => [field.id, field]));
+        const nextValues = { ...entry.values };
 
         for (const fieldId of Object.keys(patch.values)) {
-          if (!validFieldIds.has(fieldId)) {
+          const field = fieldById.get(fieldId);
+          if (!field) {
             throw new ServiceError("VALIDATION", "พบข้อมูลช่องกรอกที่ไม่อยู่ในเกณฑ์การประเมิน");
           }
 
-          const field = node.fields.find((item) => item.id === fieldId);
-
-          if (field?.type === "score" && patch.values[fieldId] !== entry.values[fieldId]) {
+          if (
+            field.type === "score" &&
+            (fieldId in entry.values
+              ? patch.values[fieldId] !== entry.values[fieldId]
+              : patch.values[fieldId] !== undefined)
+          ) {
             throw new ServiceError("FORBIDDEN", "บุคลากรไม่สามารถแก้ไขช่องคะแนนการประเมิน");
           }
+          const val = patch.values[fieldId];
+          if (val === undefined) {
+            delete nextValues[fieldId];
+            continue;
+          }
+          if (field.type !== "score") {
+            const fieldError = validateFieldInput(field, val);
+            if (fieldError) {
+              throw new ServiceError("VALIDATION", fieldError);
+            }
+          }
+          nextValues[fieldId] = copy(val);
         }
 
-        entry.values = {
-          ...entry.values,
-          ...copy(patch.values),
-        };
+        entry.values = nextValues;
       }
       if (patch.note !== undefined) entry.note = patch.note;
 
       entry.proposedScore = computeEntryScore(node.scoring, entry);
       touch(entry, submission.id);
+      const isCorrection = submission.status === "revision_required";
+      audit(
+        "submission",
+        isCorrection ? `แก้ไขรายการภาระงานที่ส่งกลับ (${entry.id})` : `บันทึกรายการภาระงาน (${entry.id})`,
+        {
+          action: isCorrection ? "submission.correct_entry" : "submission.update_entry",
+          targetType: "entry",
+          targetId: entry.id,
+        },
+      );
       commit();
 
       return workloadDataFromEntry(entry, db().workloadFacts[entry.id] ?? {});
@@ -1057,14 +1377,34 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       data.entries = data.entries.filter((item) => item.id !== id);
       delete data.workloadFacts[id];
       find(data.submissions, submission.id, "แบบประเมิน").updatedAt = iso();
+      const isCorrection = submission.status === "revision_required";
+      audit(
+        "submission",
+        isCorrection ? `ลบรายการภาระงานที่ส่งกลับ (${entry.id})` : `ลบรายการภาระงาน (${entry.id})`,
+        {
+          action: isCorrection ? "submission.correct_delete_entry" : "submission.delete_entry",
+          targetType: "entry",
+          targetId: entry.id,
+        },
+      );
       commit();
     },
 
     // ---- Attachments ----
     async addAttachment(entryId, slotId, file, onProgress) {
       const { entry, submission, node } = editableEntry(entryId);
+      if (
+        !file ||
+        typeof file.name !== "string" ||
+        file.name.trim().length === 0 ||
+        typeof file.size !== "number" ||
+        !Number.isFinite(file.size) ||
+        file.size < 0
+      ) {
+        throw new ServiceError("VALIDATION", "ไฟล์แนบไม่ถูกต้อง");
+      }
       const requirement = node.evidence.find((r) => r.id === slotId);
-      const field = node.fields.find((f) => f.id === slotId);
+      const field = node.fields.find((f) => f.id === slotId && isFileField(f.type));
       if (!requirement && !field) throw new ServiceError("NOT_FOUND", "ไม่พบช่องแนบไฟล์นี้");
       const rule = requirement
         ? { ...evidenceRule(requirement), multiple: requirement.multiple }
@@ -1096,15 +1436,43 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       }
       entry.attachments.push(attachment);
       touch(entry, submission.id);
+      const isCorrection = submission.status === "revision_required";
+      audit(
+        "submission",
+        isCorrection ? `แนบหลักฐานแก้ไขรายการ (${entry.id})` : `แนบหลักฐานรายการ (${entry.id})`,
+        {
+          action: isCorrection ? "submission.correct_attachment" : "submission.add_attachment",
+          targetType: "attachment",
+          targetId: attachment.id,
+        },
+      );
       commit();
       onProgress?.(100);
       return workloadDataFromEntry(entry, db().workloadFacts[entry.id] ?? {});
     },
     async updateAttachment(entryId, attachmentId, description) {
       await wait();
+      if (typeof description !== "string") {
+        throw new ServiceError("VALIDATION", "คำอธิบายไฟล์ไม่ถูกต้อง");
+      }
       const { entry, submission } = editableEntry(entryId);
-      find(entry.attachments, attachmentId, "ไฟล์แนบ").description = description;
+      const attachment = find(entry.attachments, attachmentId, "ไฟล์แนบ");
+      attachment.description = description;
       touch(entry, submission.id);
+      const isCorrection = submission.status === "revision_required";
+      audit(
+        "submission",
+        isCorrection
+          ? `แก้ไขคำอธิบายหลักฐานที่ส่งกลับ (${attachment.id})`
+          : `แก้ไขคำอธิบายหลักฐาน (${attachment.id})`,
+        {
+          action: isCorrection
+            ? "submission.correct_attachment_description"
+            : "submission.update_attachment",
+          targetType: "attachment",
+          targetId: attachment.id,
+        },
+      );
       commit();
       return workloadDataFromEntry(entry, db().workloadFacts[entry.id] ?? {});
     },
@@ -1115,10 +1483,28 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       archiveAttachment(entry, attachment);
       entry.attachments = entry.attachments.filter((a) => a.id !== attachmentId);
       touch(entry, submission.id);
+      const isCorrection = submission.status === "revision_required";
+      audit(
+        "submission",
+        isCorrection
+          ? `ลบหลักฐานของรายการที่ส่งกลับ (${attachment.id})`
+          : `ลบหลักฐานของรายการ (${attachment.id})`,
+        {
+          action: isCorrection
+            ? "submission.correct_remove_attachment"
+            : "submission.remove_attachment",
+          targetType: "attachment",
+          targetId: attachment.id,
+        },
+      );
       commit();
       return workloadDataFromEntry(entry, db().workloadFacts[entry.id] ?? {});
     },
     async getAttachmentUrl(attachment) {
+      const me = actor();
+      if (!isRecord(attachment) || typeof attachment["id"] !== "string" || !attachment["id"]) {
+        throw new ServiceError("VALIDATION", "ข้อมูลไฟล์แนบไม่ถูกต้อง");
+      }
       const data = db();
       const entry = data.entries.find((item) =>
         item.attachments.some((file) => file.id === attachment.id),
@@ -1133,7 +1519,6 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
       const submissionId = ownerEntry?.submissionId ?? historicalAttachment?.submissionId;
       if (!submissionId) throw new ServiceError("NOT_FOUND", "ไม่พบไฟล์แนบ");
       const submission = find(data.submissions, submissionId, "แบบประเมิน");
-      const me = actor();
       if (me.role === "personnel" && (submission.userId !== me.id || !entry)) {
         throw new ServiceError("FORBIDDEN", "ท่านดูได้เฉพาะหลักฐานปัจจุบันของตนเอง");
       }
@@ -1151,8 +1536,14 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     async applyReviewAction(submissionId, action, comment) {
       await wait();
       requireRole("admin");
+      if (!["start", "request_revision", "approve", "reject"].includes(action)) {
+        throw new ServiceError("VALIDATION", "คำสั่งการตรวจไม่ถูกต้อง");
+      }
+      if (typeof comment !== "string") {
+        throw new ServiceError("VALIDATION", "ความเห็นไม่ถูกต้อง");
+      }
       const data = db();
-      const submission = find(data.submissions, submissionId, "แบบประเมิน");
+      const { submission } = validateSubmissionContext(submissionId);
       const entries = data.entries.filter((e) => e.submissionId === submissionId);
       if (
         action === "approve" &&
@@ -1202,21 +1593,70 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
         approve: "อนุมัติแบบประเมินของ",
         reject: "ไม่อนุมัติแบบประเมินของ",
       }[action];
-      audit("review", `${text} ${who}`);
+      audit("review", `${text} ${who}`, {
+        action: `review.${action}`,
+        targetType: "submission",
+        targetId: submissionId,
+      });
       commit();
       return copy(submission);
     },
     async reviewEntry(entryId, input) {
       await wait();
       const reviewer = requireRole("admin");
+      if (!isRecord(input)) {
+        throw new ServiceError("VALIDATION", "ข้อมูลผลการตรวจไม่ถูกต้อง");
+      }
+      if ("role" in input && input["role"] !== undefined) {
+        throw new ServiceError("FORBIDDEN", "ไม่สามารถระบุบทบาทผู้ใช้งานในคำขอได้");
+      }
+      if ("actorId" in input && input["actorId"] !== undefined) {
+        throw new ServiceError("FORBIDDEN", "ไม่สามารถระบุผู้ดำเนินการแทนระบบได้");
+      }
+      if (
+        "reviewerId" in input &&
+        input["reviewerId"] !== undefined &&
+        input["reviewerId"] !== reviewer.id
+      ) {
+        throw new ServiceError("FORBIDDEN", "ไม่สามารถระบุผู้ตรวจแทนระบบได้");
+      }
+      const validDecisions: EntryDecision[] = ["pending", "approved", "rejected", "revision"];
+      if (
+        typeof input["decision"] !== "string" ||
+        !validDecisions.includes(input["decision"] as EntryDecision) ||
+        typeof input["comment"] !== "string" ||
+        (input["approvedScore"] !== null && typeof input["approvedScore"] !== "number")
+      ) {
+        throw new ServiceError("VALIDATION", "ข้อมูลผลการตรวจไม่ถูกต้อง");
+      }
       const data = db();
       const entry = find(data.entries, entryId, "รายการภาระงาน");
-      const submission = find(data.submissions, entry.submissionId, "แบบประเมิน");
+      const { submission, period } = validateSubmissionContext(entry.submissionId);
+      const node = find(data.nodes, entry.nodeId, "เกณฑ์");
+      if (node.versionId !== submission.versionId) {
+        throw new ServiceError("VALIDATION", "เกณฑ์ไม่ตรงกับฉบับของแบบประเมิน");
+      }
+      if (
+        ("submissionId" in input &&
+          input["submissionId"] !== undefined &&
+          input["submissionId"] !== submission.id) ||
+        ("periodId" in input &&
+          input["periodId"] !== undefined &&
+          input["periodId"] !== period.id) ||
+        ("userId" in input &&
+          input["userId"] !== undefined &&
+          input["userId"] !== submission.userId) ||
+        ("entryId" in input && input["entryId"] !== undefined && input["entryId"] !== entry.id) ||
+        ("nodeId" in input && input["nodeId"] !== undefined && input["nodeId"] !== entry.nodeId)
+      ) {
+        throw new ServiceError("VALIDATION", "ข้อมูลอ้างอิงข้ามแบบประเมินหรือข้ามรายการไม่ถูกต้อง");
+      }
       if (!canReviewEntries(submission.status)) {
         throw new ServiceError("CONFLICT", "แบบประเมินนี้ไม่อยู่ในขั้นตอนตรวจสอบ");
       }
-      if (input.approvedScore !== null && input.approvedScore < 0) {
-        throw new ServiceError("VALIDATION", "คะแนนต้องไม่ติดลบ");
+      const scoreError = validateApprovedScore(node, input.approvedScore, input.decision);
+      if (scoreError) {
+        throw new ServiceError("VALIDATION", scoreError);
       }
       if (
         (input.decision === "rejected" || input.decision === "revision") &&
@@ -1264,15 +1704,128 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
         });
       }
       submission.updatedAt = iso();
+      audit(
+        "review",
+        previousScore !== newScore
+          ? `ปรับคะแนนรายการ ${entry.id} (${previousScore} → ${newScore})`
+          : `ประเมินรายการ ${entry.id} (${input.decision})`,
+        {
+          action: previousScore !== newScore ? "review.score_entry" : "review.decide_entry",
+          targetType: "entry",
+          targetId: entry.id,
+        },
+      );
       commit();
       return copy(entry);
+    },
+    async reviewEvidence(input: EvidenceReviewInput) {
+      await wait();
+      const reviewer = requireRole("admin");
+      if (!isRecord(input)) {
+        throw new ServiceError("VALIDATION", "ข้อมูลการตรวจหลักฐานไม่ถูกต้อง");
+      }
+      if ("role" in input && input["role"] !== undefined) {
+        throw new ServiceError("FORBIDDEN", "ไม่สามารถระบุบทบาทผู้ใช้งานในคำขอได้");
+      }
+      if ("actorId" in input && input["actorId"] !== undefined) {
+        throw new ServiceError("FORBIDDEN", "ไม่สามารถระบุผู้ดำเนินการแทนระบบได้");
+      }
+      if (
+        "reviewerId" in input &&
+        input["reviewerId"] !== undefined &&
+        input["reviewerId"] !== reviewer.id
+      ) {
+        throw new ServiceError("FORBIDDEN", "ไม่สามารถระบุผู้ตรวจแทนระบบได้");
+      }
+      const validStatuses: EvidenceAssessmentStatus[] = [
+        "pending",
+        "verified",
+        "rejected",
+        "revision",
+      ];
+      if (
+        typeof input["submissionId"] !== "string" ||
+        input["submissionId"].trim().length === 0 ||
+        typeof input["entryId"] !== "string" ||
+        input["entryId"].trim().length === 0 ||
+        typeof input["attachmentId"] !== "string" ||
+        input["attachmentId"].trim().length === 0 ||
+        typeof input["status"] !== "string" ||
+        !validStatuses.includes(input["status"] as EvidenceAssessmentStatus) ||
+        typeof input["reason"] !== "string"
+      ) {
+        throw new ServiceError("VALIDATION", "ข้อมูลการตรวจหลักฐานไม่ถูกต้อง");
+      }
+      if ((input.status === "rejected" || input.status === "revision") && !input.reason.trim()) {
+        throw new ServiceError("VALIDATION", "กรุณาระบุเหตุผลหรือสิ่งที่ต้องแก้ไข");
+      }
+      const data = db();
+      const { submission } = validateSubmissionContext(input.submissionId);
+      const entry = find(data.entries, input.entryId, "รายการภาระงาน");
+      if (entry.submissionId !== submission.id) {
+        throw new ServiceError("VALIDATION", "รายการภาระงานนี้ไม่ได้อยู่ในแบบประเมินที่ระบุ");
+      }
+      const node = find(data.nodes, entry.nodeId, "เกณฑ์");
+      if (node.versionId !== submission.versionId) {
+        throw new ServiceError("VALIDATION", "เกณฑ์ไม่ตรงกับฉบับของแบบประเมิน");
+      }
+      if (!canReviewEntries(submission.status)) {
+        throw new ServiceError("CONFLICT", "แบบประเมินนี้ไม่อยู่ในขั้นตอนตรวจสอบ");
+      }
+      const attachment = entry.attachments.find((item) => item.id === input.attachmentId);
+      if (!attachment) {
+        const existsElsewhere =
+          data.entries.some((item) =>
+            item.attachments.some((file) => file.id === input.attachmentId),
+          ) ||
+          data.archivedWorkloadEntries.some((item) =>
+            item.attachments.some((file) => file.id === input.attachmentId),
+          ) ||
+          data.archivedAttachments.some((item) => item.attachment.id === input.attachmentId);
+        throw new ServiceError(
+          existsElsewhere ? "VALIDATION" : "NOT_FOUND",
+          existsElsewhere ? "ไฟล์หลักฐานนี้ไม่ได้อยู่ในรายการภาระงานหรือแบบประเมินที่ระบุ" : "ไม่พบไฟล์แนบ",
+        );
+      }
+      const previousCycle = Math.max(
+        0,
+        ...data.evidenceAssessments
+          .filter((item) => item.attachmentId === attachment.id)
+          .map((item) => item.cycle),
+      );
+      const record: EvidenceAssessment = {
+        id: newId("evi"),
+        submissionId: submission.id,
+        workloadEntryId: entry.id,
+        attachmentId: attachment.id,
+        cycle: previousCycle + 1,
+        status: input.status,
+        reason: input.reason.trim(),
+        reviewerId: reviewer.id,
+        assessedAt: iso(),
+      };
+      data.evidenceAssessments.push(record);
+      audit("review", `ตรวจหลักฐาน ${attachment.name} (${input.status})`, {
+        action: "review.evidence",
+        targetType: "attachment",
+        targetId: attachment.id,
+      });
+      commit();
+      return copy(record);
     },
     async addReviewComment(submissionId, comment) {
       await wait();
       requireRole("admin");
-      find(db().submissions, submissionId, "แบบประเมิน");
-      if (!comment.trim()) throw new ServiceError("VALIDATION", "กรุณาพิมพ์ความเห็น");
+      validateSubmissionContext(submissionId);
+      if (typeof comment !== "string" || !comment.trim()) {
+        throw new ServiceError("VALIDATION", "กรุณาพิมพ์ความเห็น");
+      }
       const event = pushEvent({ submissionId, kind: "comment", comment: comment.trim() });
+      audit("review", `บันทึกความเห็นประกอบการตรวจ (${submissionId})`, {
+        action: "review.comment",
+        targetType: "submission",
+        targetId: submissionId,
+      });
       commit();
       return copy(event);
     },
@@ -1280,8 +1833,18 @@ export function createMockService(deps: MockServiceDeps): MockAssessmentService 
     async listAudit(limit) {
       await wait();
       requireRole("admin");
-      return copy(db().auditEvents.slice(0, limit));
+      if (typeof limit !== "number" || !Number.isFinite(limit) || limit < 0) {
+        throw new ServiceError("VALIDATION", "จำนวนรายการประวัติไม่ถูกต้อง");
+      }
+      return copy(db().auditEvents.slice(0, Math.floor(limit)));
     },
   };
+  serviceResetters.set(service, async () => {
+    await wait();
+    requireRole("admin");
+    persistedCache = buildSeed(now());
+    cache = hydrateMockDb(persistedCache);
+    commit();
+  });
   return service;
 }

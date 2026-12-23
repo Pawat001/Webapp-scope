@@ -59,32 +59,121 @@ export function fileRuleForField(field: AssessmentField): FileRule & { multiple:
   };
 }
 
-function isEmpty(value: FieldValue | undefined): boolean {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year!, month! - 1, day!));
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() === month! - 1 && date.getUTCDate() === day
+  );
+}
+
+function isEmpty(field: AssessmentField, value: FieldValue | undefined): boolean {
   if (value === null || value === undefined) return true;
+  if (field.type === "checkbox") return value !== true;
+  if (field.type === "multiselect") return Array.isArray(value) && value.length === 0;
+  if (field.type === "daterange") {
+    return isPlainObject(value) && (!value["from"] || !value["to"]);
+  }
   if (typeof value === "string") return value.trim() === "";
-  if (typeof value === "boolean") return !value;
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "object") return !value.from || !value.to;
   return false;
 }
 
-export function validateFieldValue(field: AssessmentField, value: FieldValue | undefined): string | null {
-  if (isEmpty(value)) return field.required ? "กรุณากรอกข้อมูลนี้" : null;
-  if ((field.type === "number" || field.type === "score") && typeof value === "number") {
-    if (field.min !== null && value < field.min) return `ต้องไม่น้อยกว่า ${field.min}`;
-    if (field.max !== null && value > field.max) return `ต้องไม่เกิน ${field.max}`;
-  }
-  if (typeof value === "string") {
-    if (field.maxLength !== null && value.length > field.maxLength) {
-      return `ต้องไม่เกิน ${field.maxLength} ตัวอักษร`;
+/** Validates a field value's type, option membership, and bounds without enforcing `required`. */
+export function validateFieldInput(
+  field: AssessmentField,
+  value: FieldValue | undefined,
+): string | null {
+  if (value === null || value === undefined) return null;
+
+  switch (field.type) {
+    case "number":
+    case "score": {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        return "กรุณากรอกค่าเป็นตัวเลขที่ถูกต้อง";
+      }
+      if (field.min !== null && value < field.min) return `ต้องไม่น้อยกว่า ${field.min}`;
+      if (field.max !== null && value > field.max) return `ต้องไม่เกิน ${field.max}`;
+      return null;
     }
-    if (field.type === "url" && !/^https?:\/\/\S+\.\S+/i.test(value.trim())) {
-      return "กรุณากรอกลิงก์ที่ขึ้นต้นด้วย http:// หรือ https://";
+    case "text":
+    case "textarea":
+    case "notes":
+    case "url":
+    case "date": {
+      if (typeof value !== "string") return "กรุณากรอกข้อมูลเป็นข้อความ";
+      if (field.maxLength !== null && value.length > field.maxLength) {
+        return `ต้องไม่เกิน ${field.maxLength} ตัวอักษร`;
+      }
+      const trimmed = value.trim();
+      if (trimmed === "") return null;
+      if (field.type === "url" && !/^https?:\/\/\S+\.\S+/i.test(trimmed)) {
+        return "กรุณากรอกลิงก์ที่ขึ้นต้นด้วย http:// หรือ https://";
+      }
+      if (field.type === "date" && !isValidIsoDate(trimmed)) {
+        return "รูปแบบวันที่ไม่ถูกต้อง";
+      }
+      return null;
     }
+    case "select":
+    case "radio": {
+      if (typeof value !== "string") return "กรุณาเลือกตัวเลือกที่ถูกต้อง";
+      if (value === "") return null;
+      if (!field.options.some((option) => option.id === value)) {
+        return "ตัวเลือกที่ระบุไม่อยู่ในรายการที่กำหนด";
+      }
+      return null;
+    }
+    case "multiselect": {
+      if (!Array.isArray(value)) return "กรุณาเลือกตัวเลือกเป็นรายการ";
+      const validIds = new Set(field.options.map((option) => option.id));
+      for (const item of value) {
+        if (typeof item !== "string" || !validIds.has(item)) {
+          return "พบตัวเลือกที่ไม่อยู่ในรายการที่กำหนด";
+        }
+      }
+      return null;
+    }
+    case "checkbox": {
+      if (typeof value !== "boolean") return "ค่าของช่องทำเครื่องหมายไม่ถูกต้อง";
+      return null;
+    }
+    case "daterange": {
+      if (!isPlainObject(value)) return "รูปแบบช่วงวันที่ไม่ถูกต้อง";
+      const keys = Object.keys(value);
+      if (keys.some((key) => key !== "from" && key !== "to")) {
+        return "รูปแบบช่วงวันที่ไม่ถูกต้อง";
+      }
+      const from = value["from"];
+      const to = value["to"];
+      if (typeof from !== "string" || typeof to !== "string") {
+        return "รูปแบบช่วงวันที่ไม่ถูกต้อง";
+      }
+      if (from !== "" && !isValidIsoDate(from)) return "วันเริ่มต้นไม่ถูกต้อง";
+      if (to !== "" && !isValidIsoDate(to)) return "วันสิ้นสุดไม่ถูกต้อง";
+      if (from !== "" && to !== "" && from > to) {
+        return "วันสิ้นสุดต้องอยู่หลังวันเริ่มต้น";
+      }
+      return null;
+    }
+    case "file":
+    case "files":
+    case "image":
+      return "ช่องแนบไฟล์ต้องอัปโหลดผ่านระบบแนบไฟล์";
   }
-  if (typeof value === "object" && !Array.isArray(value) && value !== null && value.from > value.to) {
-    return "วันสิ้นสุดต้องอยู่หลังวันเริ่มต้น";
-  }
+}
+
+export function validateFieldValue(
+  field: AssessmentField,
+  value: FieldValue | undefined,
+): string | null {
+  const inputError = validateFieldInput(field, value);
+  if (inputError) return inputError;
+  if (isEmpty(field, value)) return field.required ? "กรุณากรอกข้อมูลนี้" : null;
   return null;
 }
 
@@ -143,7 +232,10 @@ export function validateEntry(node: AssessmentNode, entry: WorkEntry): EntryIssu
     else if (manual < scoring.min || manual > scoring.max) {
       score = `คะแนนต้องอยู่ระหว่าง ${scoring.min} ถึง ${scoring.max}`;
     }
-  } else if (scoring.mode === "options" && !scoring.options.some((o) => o.id === entry.scoreInput.optionId)) {
+  } else if (
+    scoring.mode === "options" &&
+    !scoring.options.some((o) => o.id === entry.scoreInput.optionId)
+  ) {
     score = "กรุณาเลือกระดับคะแนน";
   } else if (scoring.mode === "contributor" && entry.scoreInput.contributorRole === null) {
     score = "กรุณาเลือกบทบาทของท่านในผลงานนี้";

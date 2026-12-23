@@ -1,5 +1,5 @@
 /** Scoring rules. All scores come from configuration; nothing here is specific to a criterion. */
-import type { AssessmentNode, Id, ScoringConfig, WorkEntry } from "./types";
+import type { AssessmentNode, EntryDecision, Id, ScoringConfig, WorkEntry } from "./types";
 
 type ScoreSource = Pick<WorkEntry, "values" | "scoreInput">;
 
@@ -11,7 +11,8 @@ function numberValue(entry: ScoreSource, fieldId: Id | null): number | null {
   if (!fieldId) return null;
   const raw = entry.values[fieldId];
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-  if (typeof raw === "string" && raw.trim() !== "" && Number.isFinite(Number(raw))) return Number(raw);
+  if (typeof raw === "string" && raw.trim() !== "" && Number.isFinite(Number(raw)))
+    return Number(raw);
   return null;
 }
 
@@ -135,4 +136,52 @@ export function describeScoring(scoring: ScoringConfig): string {
 
 export function formatScore(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0$/, "");
+}
+
+/** Validates an Admin-assigned approved score against the criterion's scoring rules. */
+export function validateApprovedScore(
+  node: Pick<AssessmentNode, "scoring" | "fields">,
+  approvedScore: number | null,
+  decision: EntryDecision,
+): string | null {
+  if (approvedScore === null) return null;
+  if (typeof approvedScore !== "number" || !Number.isFinite(approvedScore)) {
+    return "คะแนนที่อนุมัติไม่ถูกต้อง";
+  }
+  if (approvedScore < 0) return "คะแนนต้องไม่ติดลบ";
+  if (decision !== "approved") {
+    return "คะแนนที่อนุมัติระบุได้เฉพาะเมื่ออนุมัติรายการ";
+  }
+
+  const { scoring } = node;
+  if (scoring.cap !== null && approvedScore > scoring.cap) {
+    return `คะแนนต้องไม่เกินเพดาน ${scoring.cap}`;
+  }
+
+  if (scoring.mode === "none") {
+    return approvedScore === 0 ? null : "เกณฑ์นี้ไม่มีคะแนน คะแนนที่อนุมัติต้องเป็น 0 หรือว่าง";
+  }
+
+  const baseMax = maxEntryScore({ ...scoring, multiplierFieldId: null });
+  if (!scoring.multiplierFieldId) {
+    if (scoring.mode === "manual") {
+      if (approvedScore < scoring.min || approvedScore > scoring.max) {
+        return `คะแนนต้องอยู่ระหว่าง ${scoring.min} ถึง ${scoring.max}`;
+      }
+      return null;
+    }
+    if (baseMax !== null && approvedScore > baseMax) {
+      return `คะแนนต้องไม่เกิน ${baseMax}`;
+    }
+    return null;
+  }
+
+  const multiplierField = node.fields.find((field) => field.id === scoring.multiplierFieldId);
+  if (multiplierField?.max !== null && multiplierField?.max !== undefined) {
+    const maxAllowed = round((baseMax ?? 0) * Math.max(0, multiplierField.max));
+    if (approvedScore > maxAllowed) {
+      return `คะแนนต้องไม่เกิน ${maxAllowed}`;
+    }
+  }
+  return null;
 }

@@ -115,8 +115,9 @@ beforeEach(async () => {
   }
   vi.stubGlobal("ResizeObserver", TestResizeObserver);
   window.localStorage.clear();
-  await getAuthService().signOut();
+  await signIn("admin");
   await resetPrototypeData();
+  await getAuthService().signOut();
 });
 
 afterEach(async () => {

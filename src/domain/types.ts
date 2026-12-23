@@ -299,6 +299,9 @@ export interface AuditEvent {
   id: Id;
   actorId: Id;
   area: AuditArea;
+  action?: string;
+  targetType?: string;
+  targetId?: Id;
   message: string;
   at: string;
 }

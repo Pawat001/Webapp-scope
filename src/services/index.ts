@@ -4,17 +4,17 @@
  * implementation of AssessmentService here and nothing else in the app changes.
  */
 import type { AssessmentService } from "./assessment-service";
-import { createMockService, type MockAssessmentService } from "./mock/mock-service";
+import { createMockService, resetMockService } from "./mock/mock-service";
 import { browserFileStore, browserKeyValueStore } from "./mock/stores";
 import { browserAuthSessionStore, readSessionUserId } from "./session-store";
 import { createMockAuth } from "./mock/auth";
 import type { AuthService } from "./auth-service";
 import { buildSeed } from "./mock/seed";
 
-let instance: MockAssessmentService | null = null;
+let instance: AssessmentService | null = null;
 let authInstance: AuthService | null = null;
 
-function mock(): MockAssessmentService {
+function mock(): AssessmentService {
   instance ??= createMockService({
     kv: browserKeyValueStore(),
     files: browserFileStore(),
@@ -40,7 +40,7 @@ export function getAuthService(): AuthService {
 export const IS_PROTOTYPE_DATA = true;
 
 export function resetPrototypeData(): Promise<void> {
-  return mock().reset();
+  return resetMockService(mock());
 }
 
 export { ServiceError } from "./assessment-service";

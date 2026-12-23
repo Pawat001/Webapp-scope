@@ -1,4 +1,4 @@
-import type { EntryDecision, Role, SubmissionStatus } from "./types";
+import type { EntryDecision, PeriodStatus, Role, SubmissionStatus } from "./types";
 
 export type Tone = "neutral" | "info" | "warning" | "success" | "danger" | "brand";
 
@@ -37,6 +37,23 @@ const TRANSITIONS: Record<ReviewAction, { from: SubmissionStatus[]; to: Submissi
 
 export function canPersonnelEdit(status: SubmissionStatus): boolean {
   return status === "draft" || status === "revision_required";
+}
+
+export function isPeriodOpenForPersonnelWrites(status: PeriodStatus): boolean {
+  return status === "open";
+}
+
+export function canCreateEntryInSubmission(status: SubmissionStatus): boolean {
+  return status === "draft";
+}
+
+export function canCorrectEntry(
+  submissionStatus: SubmissionStatus,
+  entryDecision: EntryDecision,
+): boolean {
+  if (submissionStatus === "draft") return true;
+  if (submissionStatus === "revision_required") return entryDecision === "revision";
+  return false;
 }
 
 export function statusAfterSubmit(status: SubmissionStatus): SubmissionStatus {

@@ -16,19 +16,19 @@ with status 404 / 403 / 423 / 409 / 422.
 | GET    | /periods             | any   | `EvaluationPeriod[]`                                    |
 | POST   | /periods             | admin | Create `{ name, startDate, endDate, versionId }`        |
 | PUT    | /periods/{id}        | admin | Update; version cannot change once submissions exist    |
-| POST   | /periods/{id}/status | admin | `{ status }`; one open round at a time; closed is final |
+| POST   | /periods/{id}/status | admin | `{ status }`; Admin can open, close, and reopen at any time; reopening preserves records |
 | DELETE | /periods/{id}        | admin | Only without submissions                                |
 
 ## Criteria versions and criteria (admin)
 
 | Method | Path                  | Purpose                                                                                         |
 | ------ | --------------------- | ----------------------------------------------------------------------------------------------- |
-| GET    | /versions             | `VersionSummary[]` (adds nodeCount, submissionCount, periods, locked)                           |
+| GET    | /versions             | `VersionSummary[]` (Admin-only; adds nodeCount, submissionCount, periods, locked)      |
 | POST   | /versions             | `{ name, note, basedOnVersionId }` - deep copy of active criteria with new ids                  |
 | PATCH  | /versions/{id}        | `{ name, note }`                                                                                |
 | DELETE | /versions/{id}        | Only when no round uses it                                                                      |
-| GET    | /versions/{id}/nodes  | `AssessmentNode[]` (flat, `parentId` + `order`)                                                 |
-| GET    | /versions/{id}/usage  | `{ [nodeId]: entryCount }`                                                                      |
+| GET    | /versions/{id}/nodes  | `AssessmentNode[]` (Admin-only; flat, `parentId` + `order`)                                     |
+| GET    | /versions/{id}/usage  | `{ [nodeId]: entryCount }` (Admin-only)                                                         |
 | POST   | /versions/{id}/nodes  | `{ parentId, title }` -> `{ nodes, createdId }`                                                 |
 | PATCH  | /nodes/{id}           | Partial node (title, description, fields, scoring, evidence, notes...)                          |
 | POST   | /nodes/{id}/move      | `{ parentId, index }` -> `AssessmentNode[]`; reject moves into own subtree                      |
@@ -122,7 +122,7 @@ Example node:
 | DELETE | /entries/{id}/attachments/{attId} | owner        |                                                                                       |
 | GET    | /attachments/{id}/content         | owner, admin | File stream or short-lived URL for preview                                            |
 
-Owner writes are allowed only in `draft` or `revision_required`.
+Owner writes require the period to be `open` and are allowed in `draft` (or `revision_required` only for entries returned with `revision` decision).
 
 The persisted entry and assessment data are separate:
 
@@ -146,10 +146,11 @@ The persisted entry and assessment data are separate:
 
 | Method | Path                             | Purpose                                                                                  |
 | ------ | -------------------------------- | ---------------------------------------------------------------------------------------- |
-| POST   | /submissions/{id}/review-actions | `{ action: "start", "request_revision", "approve" or "reject", comment }`                |
-| PUT    | /entries/{id}/assessment         | `{ decision, score, reason }`; appends an `AssessmentRecord` without changing workload data |
-| POST   | /submissions/{id}/comments       | `{ comment }` -> `ReviewEvent`                                                           |
-| GET    | /audit?limit=                    | Recent `AuditEvent[]`                                                                    |
+| POST   | /submissions/{id}/review-actions                               | `{ action: "start", "request_revision", "approve" or "reject", comment }`                |
+| PUT    | /entries/{id}/assessment                                       | `{ decision, score, reason }`; appends an `AssessmentRecord` without changing workload data |
+| POST   | /submissions/{id}/entries/{entryId}/evidence/{attId}/assessment | `{ status, reason }`; Admin-only, appends an `EvidenceAssessment` cycle                  |
+| POST   | /submissions/{id}/comments                                     | `{ comment }` -> `ReviewEvent`                                                           |
+| GET    | /audit?limit=                                                  | Recent `AuditEvent[]` (Admin-only)                                                       |
 
 Transitions: submitted/resubmitted -> under_review -> revision_required, approved or rejected.
 Approve requires every entry to be approved or rejected. Each change appends a `ReviewEvent`

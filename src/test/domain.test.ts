@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { createNode, emptyScoreInput, emptyScoring, pendingReview } from "@/domain/factories";
-import { computeEntryScore, computeTotals, grandTotal } from "@/domain/scoring";
+import {
+  createField,
+  createNode,
+  emptyScoreInput,
+  emptyScoring,
+  pendingReview,
+} from "@/domain/factories";
+import {
+  computeEntryScore,
+  computeTotals,
+  grandTotal,
+  validateApprovedScore,
+} from "@/domain/scoring";
 import {
   duplicateSubtree,
   flattenTree,
@@ -11,8 +22,20 @@ import {
   setSubtreeStatus,
 } from "@/domain/tree";
 import type { AssessmentNode, WorkEntry } from "@/domain/types";
-import { validateEntry, validateFieldValue, validateFile } from "@/domain/validation";
-import { allowedReviewActions, applyReviewAction, statusAfterSubmit } from "@/domain/workflow";
+import {
+  validateEntry,
+  validateFieldInput,
+  validateFieldValue,
+  validateFile,
+} from "@/domain/validation";
+import {
+  allowedReviewActions,
+  applyReviewAction,
+  canCorrectEntry,
+  canCreateEntryInSubmission,
+  isPeriodOpenForPersonnelWrites,
+  statusAfterSubmit,
+} from "@/domain/workflow";
 
 let seq = 0;
 const add = (nodes: AssessmentNode[], id: string, parentId: string | null) =>
@@ -185,6 +208,52 @@ describe("validation", () => {
     expect(validateFieldValue(field, 3)).toBeNull();
     expect(validateFieldValue({ ...field, type: "url" }, "example")).not.toBeNull();
   });
+  it("rejects mismatched field types and invalid select/multiselect options", () => {
+    expect(validateFieldValue(field, "3" as unknown as number)).not.toBeNull();
+    expect(
+      validateFieldValue({ ...field, required: false }, "" as unknown as number),
+    ).not.toBeNull();
+    expect(validateFieldValue(field, Number.NaN)).not.toBeNull();
+    expect(
+      validateFieldInput({ ...field, type: "text", required: false }, 123 as unknown as string),
+    ).not.toBeNull();
+    expect(validateFieldValue({ ...field, type: "text", required: false }, false)).not.toBeNull();
+
+    const selectField = {
+      ...field,
+      type: "select" as const,
+      min: null,
+      max: null,
+      options: [
+        { id: "opt_1", label: "ตัวเลือก 1" },
+        { id: "opt_2", label: "ตัวเลือก 2" },
+      ],
+    };
+    expect(validateFieldValue(selectField, "opt_1")).toBeNull();
+    expect(validateFieldValue(selectField, "opt_missing")).not.toBeNull();
+    expect(
+      validateFieldValue({ ...selectField, type: "multiselect" }, ["opt_1", "bad"]),
+    ).not.toBeNull();
+    expect(validateFieldValue({ ...selectField, type: "multiselect" }, "opt_1")).not.toBeNull();
+    expect(
+      validateFieldValue(
+        { ...field, type: "checkbox", min: null, max: null },
+        "true" as unknown as boolean,
+      ),
+    ).not.toBeNull();
+    expect(
+      validateFieldValue({ ...field, type: "date", min: null, max: null }, "2026-02-30"),
+    ).not.toBeNull();
+    expect(
+      validateFieldValue(
+        { ...field, type: "daterange", min: null, max: null },
+        {
+          from: "2026-11-10",
+          to: "2026-11-01",
+        },
+      ),
+    ).not.toBeNull();
+  });
   it("rejects files of the wrong type or over the size limit", () => {
     const rule = { accept: ["pdf" as const], maxSizeMb: 1 };
     expect(validateFile({ name: "a.pdf", size: 1000 }, rule)).toBeNull();
@@ -223,5 +292,53 @@ describe("review workflow", () => {
     expect(applyReviewAction("under_review", "request_revision")).toBe("revision_required");
     expect(() => applyReviewAction("draft", "approve")).toThrow();
     expect(allowedReviewActions("approved")).toEqual([]);
+  });
+
+  it("enforces period-open, draft creation, and returned-entry correction helpers", () => {
+    expect(isPeriodOpenForPersonnelWrites("open")).toBe(true);
+    expect(isPeriodOpenForPersonnelWrites("closed")).toBe(false);
+    expect(isPeriodOpenForPersonnelWrites("upcoming")).toBe(false);
+
+    expect(canCreateEntryInSubmission("draft")).toBe(true);
+    expect(canCreateEntryInSubmission("revision_required")).toBe(false);
+    expect(canCreateEntryInSubmission("submitted")).toBe(false);
+
+    expect(canCorrectEntry("draft", "pending")).toBe(true);
+    expect(canCorrectEntry("revision_required", "revision")).toBe(true);
+    expect(canCorrectEntry("revision_required", "approved")).toBe(false);
+    expect(canCorrectEntry("revision_required", "rejected")).toBe(false);
+    expect(canCorrectEntry("revision_required", "pending")).toBe(false);
+    expect(canCorrectEntry("submitted", "revision")).toBe(false);
+  });
+
+  it("validates admin approved scores against scoring modes, bounds, and caps", () => {
+    const manualNode: AssessmentNode = {
+      ...createNode("v", null, "manual"),
+      scoring: { ...emptyScoring(), mode: "manual", min: 1, max: 5, cap: 4 },
+    };
+    expect(validateApprovedScore(manualNode, null, "approved")).toBeNull();
+    expect(validateApprovedScore(manualNode, 3, "approved")).toBeNull();
+    expect(validateApprovedScore(manualNode, -1, "approved")).not.toBeNull();
+    expect(validateApprovedScore(manualNode, Number.NaN, "approved")).not.toBeNull();
+    expect(validateApprovedScore(manualNode, 0, "approved")).not.toBeNull();
+    expect(validateApprovedScore(manualNode, 4.5, "approved")).not.toBeNull();
+    expect(validateApprovedScore(manualNode, 2, "rejected")).not.toBeNull();
+
+    const noneNode = createNode("v", null, "none");
+    expect(validateApprovedScore(noneNode, 0, "approved")).toBeNull();
+    expect(validateApprovedScore(noneNode, 1, "approved")).not.toBeNull();
+
+    const multipliedNode: AssessmentNode = {
+      ...createNode("v", null, "multiplied"),
+      fields: [{ ...createField("number", "หน่วยกิต"), id: "credit", min: 0.5, max: 4 }],
+      scoring: {
+        ...emptyScoring(),
+        mode: "options",
+        multiplierFieldId: "credit",
+        options: [{ id: "o1", label: "หลัก", score: 2, description: "" }],
+      },
+    };
+    expect(validateApprovedScore(multipliedNode, 8, "approved")).toBeNull();
+    expect(validateApprovedScore(multipliedNode, 9, "approved")).not.toBeNull();
   });
 });
