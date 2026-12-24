@@ -46,17 +46,54 @@ export function browserFileStore(): FileStore {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error ?? new Error("IndexedDB unavailable"));
     });
-  const run = async <T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T>) => {
+  const run = async <T>(
+    mode: IDBTransactionMode,
+    work: (store: IDBObjectStore) => IDBRequest<T>,
+  ) => {
     const db = await open();
     return new Promise<T>((resolve, reject) => {
-      const request = work(db.transaction("files", mode).objectStore("files"));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error ?? new Error("IndexedDB error"));
+      const transaction = db.transaction("files", mode);
+      let settled = false;
+      let requestSucceeded = false;
+      let result: T;
+      const rejectOnce = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        db.close();
+        reject(error);
+      };
+      transaction.oncomplete = () => {
+        if (!requestSucceeded) {
+          rejectOnce(new Error("IndexedDB transaction completed without a successful request"));
+          return;
+        }
+        if (settled) return;
+        settled = true;
+        db.close();
+        resolve(result);
+      };
+      transaction.onerror = () =>
+        rejectOnce(transaction.error ?? new Error("IndexedDB transaction failed"));
+      transaction.onabort = () =>
+        rejectOnce(transaction.error ?? new Error("IndexedDB transaction aborted"));
+
+      let request: IDBRequest<T>;
+      try {
+        request = work(transaction.objectStore("files"));
+      } catch (error) {
+        rejectOnce(error);
+        return;
+      }
+      request.onsuccess = () => {
+        result = request.result;
+        requestSucceeded = true;
+      };
+      request.onerror = () => rejectOnce(request.error ?? new Error("IndexedDB request failed"));
     });
   };
   return {
     put: async (id, blob) => void (await run("readwrite", (s) => s.put(blob, id))),
-    get: async (id) => ((await run<Blob | undefined>("readonly", (s) => s.get(id))) ?? null),
+    get: async (id) => (await run<Blob | undefined>("readonly", (s) => s.get(id))) ?? null,
     remove: async (id) => void (await run("readwrite", (s) => s.delete(id))),
   };
 }

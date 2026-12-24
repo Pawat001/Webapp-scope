@@ -104,6 +104,14 @@ Example node:
 }
 ```
 
+## Knowledge Center
+
+| Method | Path                  | Role              | Purpose                                                     |
+| ------ | --------------------- | ----------------- | ----------------------------------------------------------- |
+| GET    | /knowledge/{id}/cover | admin, personnel  | Cover image for an article the caller may read              |
+| PUT    | /knowledge/{id}/cover | admin             | Multipart image; JPG, PNG, or WebP, maximum 5 MB            |
+| DELETE | /knowledge/{id}/cover | admin             | Remove the cover image without changing article attachments |
+
 ## Submissions and entries
 
 | Method | Path                              | Role         | Purpose                                                                               |

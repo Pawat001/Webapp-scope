@@ -1,11 +1,12 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { render } from "@testing-library/react";
 import { EntryDetails } from "@/features/workload/entry-details";
 import type { AssessmentService } from "@/services";
 import { getAuthService, getService, resetPrototypeData } from "@/services";
 import { createMockService, MOCK_DB_KEY, resetMockService } from "@/services/mock/mock-service";
-import { memoryFileStore, memoryKeyValueStore } from "@/services/mock/stores";
+import type { MockDb } from "@/services/mock/migrations";
+import { memoryFileStore, memoryKeyValueStore, type FileStore } from "@/services/mock/stores";
 import { buildSeed } from "@/services/mock/seed";
 
 let actorId = "u_admin";
@@ -27,6 +28,10 @@ beforeEach(() => {
     files: memoryFileStore(),
     getActorId: () => actorId,
   });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("Knowledge Center service", () => {
@@ -168,6 +173,336 @@ describe("Knowledge Center service", () => {
     as("u_admin");
     await service.removeKnowledgeAttachment(first.id, attachment.id);
     expect(await files.get(attachment.blobKey)).toBeNull();
+  });
+
+  it("validates cover files and replaces or removes cover blobs independently of attachments", async () => {
+    const files = memoryFileStore();
+    service = createMockService({
+      kv: memoryKeyValueStore(),
+      files,
+      getActorId: () => actorId,
+    });
+    const category = await createKnowledgeCategory();
+    const article = await service.createArticle({
+      title: "บทความภาพปก",
+      type: "guide",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+
+    await expect(
+      service.setArticleCover(article.id, new File(["gif"], "cover.gif", { type: "image/gif" })),
+    ).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(
+      service.setArticleCover(
+        article.id,
+        new File([new Uint8Array(5 * 1024 * 1024 + 1)], "large.png", { type: "image/png" }),
+      ),
+    ).rejects.toMatchObject({ code: "VALIDATION" });
+    expect((await service.getArticleById(article.id)).coverImage).toBeNull();
+
+    const firstFile = new File(["first cover"], "cover.png", { type: "image/png" });
+    const first = await service.setArticleCover(article.id, firstFile);
+    expect(first.coverImage).toMatchObject({
+      fileName: "cover.png",
+      mimeType: "image/png",
+      size: firstFile.size,
+      uploadedBy: "u_admin",
+    });
+    const firstBlobKey = first.coverImage?.blobKey;
+    expect(firstBlobKey).toBeTruthy();
+    expect(await service.getArticleCover(article.id)).toBe(firstFile);
+    expect(first.attachmentIds).toEqual([]);
+
+    const secondFile = new File(["second cover"], "cover.webp", { type: "image/webp" });
+    const second = await service.setArticleCover(article.id, secondFile);
+    expect(second.coverImage?.blobKey).not.toBe(firstBlobKey);
+    expect(await service.getArticleCover(article.id)).toBe(secondFile);
+    expect(firstBlobKey && (await files.get(firstBlobKey))).toBeNull();
+
+    const removed = await service.removeArticleCover(article.id);
+    expect(removed.coverImage).toBeNull();
+    expect(await files.get(second.coverImage!.blobKey)).toBeNull();
+    expect(await service.removeArticleCover(article.id)).toMatchObject({ coverImage: null });
+  });
+
+  it("blocks Admin cover changes for Archived Articles, including articles without a cover", async () => {
+    const files = memoryFileStore();
+    service = createMockService({
+      kv: memoryKeyValueStore(),
+      files,
+      getActorId: () => actorId,
+    });
+    const category = await createKnowledgeCategory();
+    const withCover = await service.createArticle({
+      title: "บทความที่เก็บเข้าคลังพร้อมภาพ",
+      type: "guide",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+    const originalFile = new File(["original"], "original.png", { type: "image/png" });
+    const original = await service.setArticleCover(withCover.id, originalFile);
+    const originalBlobKey = original.coverImage?.blobKey;
+    if (!originalBlobKey) throw new Error("cover blob key missing");
+    await service.archiveArticle(withCover.id);
+
+    await expect(
+      service.setArticleCover(withCover.id, new File(["new"], "new.png", { type: "image/png" })),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(service.removeArticleCover(withCover.id)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect((await service.getArticleById(withCover.id)).coverImage?.blobKey).toBe(originalBlobKey);
+    expect(await files.get(originalBlobKey)).toBe(originalFile);
+
+    const withoutCover = await service.createArticle({
+      title: "บทความที่เก็บเข้าคลังโดยไม่มีภาพ",
+      type: "guide",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+    await service.archiveArticle(withoutCover.id);
+    await expect(service.removeArticleCover(withoutCover.id)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect((await service.getArticleById(withoutCover.id)).coverImage).toBeNull();
+  });
+
+  it("rolls back failed cover metadata writes without losing the previous blob", async () => {
+    const backing = memoryKeyValueStore();
+    const blobs = new Map<string, Blob>();
+    const files: FileStore = {
+      put: async (id, blob) => void blobs.set(id, blob),
+      get: async (id) => blobs.get(id) ?? null,
+      remove: async (id) => void blobs.delete(id),
+    };
+    let failNextWrite = false;
+    const kv = {
+      get: (key: string) => backing.get(key),
+      set: (key: string, value: string) => {
+        if (failNextWrite) {
+          failNextWrite = false;
+          throw new Error("storage write failed");
+        }
+        backing.set(key, value);
+      },
+      remove: (key: string) => backing.remove(key),
+    };
+    service = createMockService({ kv, files, getActorId: () => actorId });
+    const category = await createKnowledgeCategory();
+    const article = await service.createArticle({
+      title: "บทความ rollback",
+      type: "guide",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+    const originalFile = new File(["original"], "original.jpg", { type: "image/jpeg" });
+    const original = await service.setArticleCover(article.id, originalFile);
+    const originalBlobKey = original.coverImage?.blobKey;
+    if (!originalBlobKey) throw new Error("cover blob key missing");
+
+    failNextWrite = true;
+    await expect(service.removeArticleCover(article.id)).rejects.toMatchObject({ code: "UNKNOWN" });
+    expect((await service.getArticleById(article.id)).coverImage?.blobKey).toBe(originalBlobKey);
+    expect(await files.get(originalBlobKey)).toBe(originalFile);
+
+    failNextWrite = true;
+    await expect(
+      service.setArticleCover(
+        article.id,
+        new File(["replacement"], "replacement.webp", { type: "image/webp" }),
+      ),
+    ).rejects.toMatchObject({ code: "UNKNOWN" });
+    expect((await service.getArticleById(article.id)).coverImage?.blobKey).toBe(originalBlobKey);
+    expect(await files.get(originalBlobKey)).toBe(originalFile);
+    expect([...blobs.keys()]).toEqual([originalBlobKey]);
+    const stored = JSON.parse(backing.get(MOCK_DB_KEY) ?? "null") as MockDb;
+    expect(
+      stored.knowledgeArticles.find((item) => item.id === article.id)?.coverImage?.blobKey,
+    ).toBe(originalBlobKey);
+  });
+
+  it("leaves metadata and the previous cover unchanged when FileStore put fails", async () => {
+    const blobs = new Map<string, Blob>();
+    let failPut = false;
+    const files: FileStore = {
+      put: async (id, blob) => {
+        if (failPut) throw new Error("file write failed");
+        blobs.set(id, blob);
+      },
+      get: async (id) => blobs.get(id) ?? null,
+      remove: async (id) => void blobs.delete(id),
+    };
+    service = createMockService({
+      kv: memoryKeyValueStore(),
+      files,
+      getActorId: () => actorId,
+    });
+    const category = await createKnowledgeCategory();
+    const article = await service.createArticle({
+      title: "บทความ FileStore put",
+      type: "guide",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+    const originalFile = new File(["original"], "original.png", { type: "image/png" });
+    const original = await service.setArticleCover(article.id, originalFile);
+    const originalBlobKey = original.coverImage?.blobKey;
+    if (!originalBlobKey) throw new Error("cover blob key missing");
+
+    failPut = true;
+    await expect(
+      service.setArticleCover(
+        article.id,
+        new File(["replacement"], "new.png", { type: "image/png" }),
+      ),
+    ).rejects.toThrow("file write failed");
+    expect((await service.getArticleById(article.id)).coverImage?.blobKey).toBe(originalBlobKey);
+    expect(await files.get(originalBlobKey)).toBe(originalFile);
+    expect([...blobs.keys()]).toEqual([originalBlobKey]);
+  });
+
+  it("treats old-cover cleanup as best effort after metadata succeeds", async () => {
+    const kv = memoryKeyValueStore();
+    const blobs = new Map<string, Blob>();
+    let failRemove = false;
+    const files: FileStore = {
+      put: async (id, blob) => void blobs.set(id, blob),
+      get: async (id) => blobs.get(id) ?? null,
+      remove: async (id) => {
+        if (failRemove) throw new Error("file removal failed");
+        blobs.delete(id);
+      },
+    };
+    const cleanupErrors = vi.spyOn(console, "error").mockImplementation(() => {});
+    service = createMockService({
+      kv,
+      files,
+      getActorId: () => actorId,
+    });
+    const category = await createKnowledgeCategory();
+    const article = await service.createArticle({
+      title: "บทความ cleanup",
+      type: "guide",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+    const originalFile = new File(["original"], "original.png", { type: "image/png" });
+    const original = await service.setArticleCover(article.id, originalFile);
+    const originalBlobKey = original.coverImage?.blobKey;
+    if (!originalBlobKey) throw new Error("cover blob key missing");
+    failRemove = true;
+
+    const replacementFile = new File(["replacement"], "replacement.webp", {
+      type: "image/webp",
+    });
+    const replaced = await service.setArticleCover(article.id, replacementFile);
+    const replacementBlobKey = replaced.coverImage?.blobKey;
+    if (!replacementBlobKey) throw new Error("replacement cover blob key missing");
+    expect(replaced.coverImage?.fileName).toBe("replacement.webp");
+    const persistedReplacement = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
+    expect(
+      persistedReplacement.knowledgeArticles.find((item) => item.id === article.id)?.coverImage
+        ?.blobKey,
+    ).toBe(replacementBlobKey);
+    expect(await files.get(replacementBlobKey)).toBe(replacementFile);
+    expect(await files.get(originalBlobKey)).toBe(originalFile);
+
+    await expect(service.removeArticleCover(article.id)).resolves.toMatchObject({
+      coverImage: null,
+    });
+    expect((await service.getArticleById(article.id)).coverImage).toBeNull();
+    const persistedRemoval = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
+    expect(
+      persistedRemoval.knowledgeArticles.find((item) => item.id === article.id)?.coverImage,
+    ).toBeNull();
+    expect(await files.get(replacementBlobKey)).toBe(replacementFile);
+    expect(cleanupErrors).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not delete a cover blob that another metadata record still references", async () => {
+    const kv = memoryKeyValueStore();
+    const files = memoryFileStore();
+    service = createMockService({ kv, files, getActorId: () => actorId });
+    const category = await createKnowledgeCategory();
+    const article = await service.createArticle({
+      title: "บทความที่ใช้ Blob ร่วมกัน",
+      type: "guide",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+    const coverFile = new File(["shared"], "shared.png", { type: "image/png" });
+    const withCover = await service.setArticleCover(article.id, coverFile);
+    const blobKey = withCover.coverImage?.blobKey;
+    if (!blobKey) throw new Error("cover blob key missing");
+    const attachment = await service.addKnowledgeAttachment(
+      article.id,
+      new File(["attachment"], "guide.pdf", { type: "application/pdf" }),
+    );
+
+    const persisted = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
+    const storedAttachment = persisted.knowledgeAttachments.find(
+      (item) => item.id === attachment.id,
+    );
+    if (!storedAttachment) throw new Error("attachment metadata missing");
+    storedAttachment.blobKey = blobKey;
+    kv.set(MOCK_DB_KEY, JSON.stringify(persisted));
+    service = createMockService({ kv, files, getActorId: () => actorId });
+
+    await service.removeArticleCover(article.id);
+
+    expect((await service.getArticleById(article.id)).coverImage).toBeNull();
+    expect(await files.get(blobKey)).toBe(coverFile);
+  });
+
+  it("allows Personnel to read covers only for readable articles", async () => {
+    const files = memoryFileStore();
+    service = createMockService({
+      kv: memoryKeyValueStore(),
+      files,
+      getActorId: () => actorId,
+    });
+    const category = await createKnowledgeCategory();
+    const article = await service.createArticle({
+      title: "เผยแพร่พร้อมภาพปก",
+      type: "guide",
+      categoryId: category.id,
+      richTextContent,
+      isFeatured: false,
+    });
+    const file = new File(["published cover"], "published.png", { type: "image/png" });
+    await service.setArticleCover(article.id, file);
+    as("u_p1");
+    await expect(service.getArticleCover(article.id)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    as("u_admin");
+    await service.publishArticle(article.id);
+    as("u_p1");
+    await expect(service.getArticleCover(article.id)).resolves.toBe(file);
+
+    as("u_p1");
+    expect(await service.getArticleCover(article.id)).toBe(file);
+    await expect(
+      service.setArticleCover(article.id, new File(["no"], "no.png", { type: "image/png" })),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(service.removeArticleCover(article.id)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+
+    as("u_admin");
+    await service.archiveArticle(article.id);
+    as("u_p1");
+    await expect(service.getArticleCover(article.id)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
   });
 
   it("requires a signed-in user for Knowledge reads", async () => {

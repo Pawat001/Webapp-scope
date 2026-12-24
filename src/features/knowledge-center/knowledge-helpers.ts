@@ -22,6 +22,7 @@ export const knowledgeKeys = {
   categories: ["knowledge", "categories"] as const,
   article: (id: string) => ["knowledge", "article", id] as const,
   attachments: (id: string) => ["knowledge", "attachments", id] as const,
+  cover: (id: string) => ["knowledge", "cover", id] as const,
 };
 
 export function articleStatus(article: KnowledgeArticle): {

@@ -414,14 +414,14 @@ describe("mock database migrations", () => {
 
     await service.listPeriods();
     const persisted = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
-    expect(persisted.schema).toBe(3);
+    expect(persisted.schema).toBe(4);
     expect(persisted.workloadEntries).toHaveLength(v1.entries.length);
     expect(persisted.legacyAssessmentSnapshots).toHaveLength(v1.entries.length);
     expect(persisted.auditEvents).toEqual(v1.auditEvents);
     expect(await files.get(attachmentId)).toBe(attachmentBlob);
   });
 
-  it("upgrades V2 to V3 while preserving Phase 2.1 data and existing IndexedDB files", async () => {
+  it("upgrades V2 to V4 while preserving earlier data and existing IndexedDB files", async () => {
     const migratedV1 = migrateMockDb(frozenV1Fixture);
     const {
       knowledgeCategories: _categories,
@@ -444,7 +444,7 @@ describe("mock database migrations", () => {
 
     await service.listPeriods();
     const upgraded = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
-    expect(upgraded.schema).toBe(3);
+    expect(upgraded.schema).toBe(4);
     expect(upgraded.workloadEntries).toEqual(v2.workloadEntries);
     expect(upgraded.assessments).toEqual(v2.assessments);
     expect(upgraded.evidenceAssessments).toEqual(v2.evidenceAssessments);
@@ -455,6 +455,116 @@ describe("mock database migrations", () => {
     expect(upgraded.knowledgeArticles).toEqual([]);
     expect(upgraded.knowledgeAttachments).toEqual([]);
     expect(await files.get("legacy-attachment")).toBe(existingBlob);
+  });
+
+  it("adds a null cover image when migrating V3 articles to V4", () => {
+    const schema3 = structuredClone(buildSeed(1)) as unknown as Record<string, unknown>;
+    schema3["schema"] = 3;
+    schema3["knowledgeCategories"] = [
+      {
+        id: "cover-category",
+        name: "Guide",
+        description: "",
+        sortOrder: 0,
+        createdAt: "2025-01-01T00:00:00.000Z",
+        updatedAt: "2025-01-01T00:00:00.000Z",
+        createdBy: "u_admin",
+        updatedBy: "u_admin",
+      },
+    ];
+    schema3["knowledgeArticles"] = [
+      {
+        id: "cover-article",
+        title: "Guide",
+        type: "guide",
+        categoryId: "cover-category",
+        richTextContent: { type: "doc", content: [] },
+        status: "draft",
+        isFeatured: false,
+        attachmentIds: [],
+        publishedAt: null,
+        archivedAt: null,
+        createdAt: "2025-01-01T00:00:00.000Z",
+        updatedAt: "2025-01-01T00:00:00.000Z",
+        createdBy: "u_admin",
+        updatedBy: "u_admin",
+      },
+    ];
+
+    const upgraded = migrateMockDb(schema3);
+
+    expect(upgraded.schema).toBe(4);
+    expect(upgraded.knowledgeArticles[0]?.coverImage).toBeNull();
+  });
+  it("rejects V3 data when knowledgeArticles is not an array", () => {
+    const schema3 = structuredClone(buildSeed(1)) as unknown as Record<string, unknown>;
+    schema3["schema"] = 3;
+    schema3["knowledgeCategories"] = [];
+    schema3["knowledgeArticles"] = { invalid: true };
+
+    expect(() => migrateMockDb(schema3)).toThrow();
+  });
+
+  it("rejects V3 data when a knowledge article is not an object", () => {
+    const schema3 = structuredClone(buildSeed(1)) as unknown as Record<string, unknown>;
+    schema3["schema"] = 3;
+    schema3["knowledgeCategories"] = [];
+    schema3["knowledgeArticles"] = [null];
+
+    expect(() => migrateMockDb(schema3)).toThrow();
+  });
+
+  it("rejects invalid V4 cover MIME types and files larger than 5 MB", () => {
+    const valid = migrateMockDb(frozenV1Fixture);
+    const article = {
+      id: "cover-article",
+      title: "Guide",
+      type: "guide",
+      categoryId: "cover-category",
+      richTextContent: { type: "doc", content: [] },
+      status: "draft",
+      isFeatured: false,
+      attachmentIds: [],
+      coverImage: {
+        blobKey: "knowledge:cover:cover-article:cover-id",
+        fileName: "cover.png",
+        mimeType: "image/png",
+        size: 12,
+        uploadedAt: "2025-01-01T00:00:00.000Z",
+        uploadedBy: "legacy-person",
+      },
+      publishedAt: null,
+      archivedAt: null,
+      createdAt: "2025-01-01T00:00:00.000Z",
+      updatedAt: "2025-01-01T00:00:00.000Z",
+      createdBy: "legacy-person",
+      updatedBy: "legacy-person",
+    };
+    const category = {
+      id: "cover-category",
+      name: "Guide",
+      description: "",
+      sortOrder: 0,
+      createdAt: "2025-01-01T00:00:00.000Z",
+      updatedAt: "2025-01-01T00:00:00.000Z",
+      createdBy: "legacy-person",
+      updatedBy: "legacy-person",
+    };
+    const withCover = () => {
+      const db = structuredClone(valid) as unknown as Record<string, unknown>;
+      db["knowledgeCategories"] = [category];
+      db["knowledgeArticles"] = [structuredClone(article)];
+      return db;
+    };
+    const invalidMime = withCover();
+    const mimeArticle = (invalidMime["knowledgeArticles"] as Array<Record<string, unknown>>)[0]!;
+    (mimeArticle["coverImage"] as Record<string, unknown>)["mimeType"] = "image/gif";
+    expect(() => migrateMockDb(invalidMime)).toThrow(MockDbMigrationError);
+
+    const oversized = withCover();
+    const oversizedArticle = (oversized["knowledgeArticles"] as Array<Record<string, unknown>>)[0]!;
+    (oversizedArticle["coverImage"] as Record<string, unknown>)["size"] = 5 * 1024 * 1024 + 1;
+    expect(() => migrateMockDb(oversized)).toThrow(MockDbMigrationError);
   });
 
   it("leaves V2 data untouched when the Knowledge migration has broken references", async () => {

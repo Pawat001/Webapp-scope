@@ -179,6 +179,9 @@ export interface AssessmentService {
   addKnowledgeAttachment(articleId: Id, file: File): Promise<KnowledgeAttachment>;
   removeKnowledgeAttachment(articleId: Id, attachmentId: Id): Promise<void>;
   getKnowledgeAttachment(articleId: Id, attachmentId: Id): Promise<Blob | null>;
+  setArticleCover(articleId: Id, file: File): Promise<KnowledgeArticle>;
+  removeArticleCover(articleId: Id): Promise<KnowledgeArticle>;
+  getArticleCover(articleId: Id): Promise<Blob | null>;
 
   // People
   listUsers(): Promise<User[]>;

@@ -44,6 +44,7 @@ import type {
 } from "@/domain/knowledge";
 import { getService } from "@/services";
 import { KnowledgeArticleEditor } from "./article-editor";
+import { KnowledgeArticleCover } from "./article-cover";
 import { KnowledgeCategoryManager } from "./category-manager";
 import { ARTICLE_TYPE_LABEL, articleStatus, knowledgeKeys } from "./knowledge-helpers";
 
@@ -311,107 +312,114 @@ export function KnowledgePage() {
               const status = articleStatus(article);
               const category = categoryList.find((item) => item.id === article.categoryId);
               return (
-                <li key={article.id} className="surface flex min-w-0 flex-col p-4">
-                  <div className="flex items-start gap-3">
-                    <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary">
-                      {article.type === "news" ? (
-                        <Newspaper className="size-4" aria-hidden />
-                      ) : (
-                        <BookOpen className="size-4" aria-hidden />
-                      )}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <Link
-                        to="/knowledge/$articleId"
-                        params={{ articleId: article.id }}
-                        className="font-semibold leading-snug text-foreground underline-offset-2 hover:text-primary hover:underline"
-                      >
-                        {article.title}
-                      </Link>
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline">{ARTICLE_TYPE_LABEL[article.type]}</Badge>
-                        <Badge variant="secondary">{category?.name ?? "ไม่มีหมวดหมู่"}</Badge>
-                        {isAdmin && <ToneBadge tone={status.tone}>{status.label}</ToneBadge>}
-                        {article.isFeatured && (
-                          <Badge className="gap-1 bg-warning-soft text-warning">
-                            <Star className="size-3 fill-current" aria-hidden /> ข่าวเด่น
-                          </Badge>
+                <li key={article.id} className="surface flex min-w-0 flex-col overflow-hidden">
+                  <KnowledgeArticleCover
+                    articleId={article.id}
+                    hasCover={Boolean(article.coverImage)}
+                    variant="card"
+                  />
+                  <div className="flex flex-1 flex-col p-4">
+                    <div className="flex items-start gap-3">
+                      <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary">
+                        {article.type === "news" ? (
+                          <Newspaper className="size-4" aria-hidden />
+                        ) : (
+                          <BookOpen className="size-4" aria-hidden />
                         )}
-                      </div>
-                      <p className="mt-2 text-xs text-muted-foreground">
-                        {isAdmin ? "แก้ไขล่าสุด" : "เผยแพร่เมื่อ"}{" "}
-                        {formatDate(isAdmin ? article.updatedAt : article.publishedAt)}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-3">
-                    <Button size="sm" variant="outline" asChild>
-                      <Link to="/knowledge/$articleId" params={{ articleId: article.id }}>
-                        เปิดรายละเอียด
-                      </Link>
-                    </Button>
-                    {isAdmin && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => openEditor(article)}
-                          aria-label={`แก้ไข ${article.title}`}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <Link
+                          to="/knowledge/$articleId"
+                          params={{ articleId: article.id }}
+                          className="font-semibold leading-snug text-foreground underline-offset-2 hover:text-primary hover:underline"
                         >
-                          <Pencil /> แก้ไข
-                        </Button>
-                        {article.archivedAt === null && article.status === "draft" && (
-                          <Button
-                            size="sm"
-                            onClick={() =>
-                              void act(
-                                () => getService().publishArticle(article.id),
-                                "เผยแพร่บทความแล้ว",
-                              )
-                            }
-                          >
-                            <Send /> เผยแพร่
-                          </Button>
-                        )}
-                        {article.archivedAt === null && article.status === "published" && (
+                          {article.title}
+                        </Link>
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <Badge variant="outline">{ARTICLE_TYPE_LABEL[article.type]}</Badge>
+                          <Badge variant="secondary">{category?.name ?? "ไม่มีหมวดหมู่"}</Badge>
+                          {isAdmin && <ToneBadge tone={status.tone}>{status.label}</ToneBadge>}
+                          {article.isFeatured && (
+                            <Badge className="gap-1 bg-warning-soft text-warning">
+                              <Star className="size-3 fill-current" aria-hidden /> ข่าวเด่น
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          {isAdmin ? "แก้ไขล่าสุด" : "เผยแพร่เมื่อ"}{" "}
+                          {formatDate(isAdmin ? article.updatedAt : article.publishedAt)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-3">
+                      <Button size="sm" variant="outline" asChild>
+                        <Link to="/knowledge/$articleId" params={{ articleId: article.id }}>
+                          เปิดรายละเอียด
+                        </Link>
+                      </Button>
+                      {isAdmin && (
+                        <>
                           <Button
                             size="sm"
                             variant="outline"
+                            onClick={() => openEditor(article)}
+                            aria-label={`แก้ไข ${article.title}`}
+                          >
+                            <Pencil /> แก้ไข
+                          </Button>
+                          {article.archivedAt === null && article.status === "draft" && (
+                            <Button
+                              size="sm"
+                              onClick={() =>
+                                void act(
+                                  () => getService().publishArticle(article.id),
+                                  "เผยแพร่บทความแล้ว",
+                                )
+                              }
+                            >
+                              <Send /> เผยแพร่
+                            </Button>
+                          )}
+                          {article.archivedAt === null && article.status === "published" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                void act(
+                                  () => getService().unpublishArticle(article.id),
+                                  "ยกเลิกการเผยแพร่แล้ว",
+                                )
+                              }
+                            >
+                              <Undo2 /> ยกเลิกเผยแพร่
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant={article.isFeatured ? "secondary" : "outline"}
                             onClick={() =>
                               void act(
-                                () => getService().unpublishArticle(article.id),
-                                "ยกเลิกการเผยแพร่แล้ว",
+                                () => getService().setFeatured(article.id, !article.isFeatured),
+                                article.isFeatured ? "นำข่าวเด่นออกแล้ว" : "กำหนดเป็นข่าวเด่นแล้ว",
                               )
                             }
                           >
-                            <Undo2 /> ยกเลิกเผยแพร่
+                            <Star className="size-4" />
+                            {article.isFeatured ? "นำออกจากข่าวเด่น" : "กำหนดข่าวเด่น"}
                           </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          variant={article.isFeatured ? "secondary" : "outline"}
-                          onClick={() =>
-                            void act(
-                              () => getService().setFeatured(article.id, !article.isFeatured),
-                              article.isFeatured ? "นำข่าวเด่นออกแล้ว" : "กำหนดเป็นข่าวเด่นแล้ว",
-                            )
-                          }
-                        >
-                          <Star className="size-4" />
-                          {article.isFeatured ? "นำออกจากข่าวเด่น" : "กำหนดข่าวเด่น"}
-                        </Button>
-                        {article.archivedAt === null && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="text-destructive hover:text-destructive"
-                            onClick={() => requestArchive(article)}
-                          >
-                            <Archive /> เก็บเข้าคลัง
-                          </Button>
-                        )}
-                      </>
-                    )}
+                          {article.archivedAt === null && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-destructive hover:text-destructive"
+                              onClick={() => requestArchive(article)}
+                            >
+                              <Archive /> เก็บเข้าคลัง
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
                 </li>
               );

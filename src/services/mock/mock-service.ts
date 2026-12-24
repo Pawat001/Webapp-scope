@@ -33,11 +33,14 @@ import type {
 } from "@/domain/types";
 import {
   isKnowledgeRichTextDocument,
+  knowledgeCoverBlobKey,
+  knowledgeCoverFileError,
   type KnowledgeArticle,
   type KnowledgeArticleInput,
   type KnowledgeAttachment,
   type KnowledgeCategory,
   type KnowledgeCategoryInput,
+  type KnowledgeCoverImage,
 } from "@/domain/knowledge";
 import {
   evidenceRule,
@@ -122,7 +125,7 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
           ? (parsed as { schema?: unknown }).schema
           : undefined;
       const migrated = migrateMockDb(parsed);
-      if (schema !== 3) {
+      if (schema !== 4) {
         try {
           deps.kv.set(MOCK_DB_KEY, JSON.stringify(migrated));
         } catch {
@@ -274,12 +277,26 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
   const knowledgeBlobIsReferenced = (blobKey: string): boolean => {
     const data = db();
     if (data.knowledgeAttachments.some((attachment) => attachment.blobKey === blobKey)) return true;
+    if (data.knowledgeArticles.some((article) => article.coverImage?.blobKey === blobKey)) {
+      return true;
+    }
     const legacyAttachments = [
       ...data.entries.flatMap((entry) => entry.attachments),
       ...data.archivedWorkloadEntries.flatMap((entry) => entry.attachments),
       ...data.archivedAttachments.map((item) => item.attachment),
     ];
     return legacyAttachments.some((attachment) => attachment.id === blobKey);
+  };
+  const removeArticleCoverBlobBestEffort = async (blobKey: string) => {
+    if (knowledgeBlobIsReferenced(blobKey)) return;
+    try {
+      await deps.files.remove(blobKey);
+    } catch (error) {
+      console.error(
+        `Knowledge cover blob cleanup failed; unreferenced blob ${blobKey} remains for later cleanup.`,
+        error,
+      );
+    }
   };
 
   const isLocked = (versionId: Id) =>
@@ -479,6 +496,7 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
         ...valid,
         status: "draft",
         attachmentIds: [],
+        coverImage: null,
         publishedAt: null,
         archivedAt: null,
         createdAt: iso(),
@@ -649,6 +667,76 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
         throw new ServiceError("FORBIDDEN", "ท่านเข้าถึงไฟล์แนบนี้ไม่ได้");
       }
       return deps.files.get(attachment.blobKey);
+    },
+    async setArticleCover(articleId, file) {
+      await wait();
+      const user = requireRole("admin");
+      const current = find(db().knowledgeArticles, articleId, "บทความ");
+      if (current.archivedAt !== null) throw new ServiceError("CONFLICT", "เก็บบทความนี้เข้าคลังแล้ว");
+      if (typeof File === "undefined" || !(file instanceof File)) {
+        throw new ServiceError("VALIDATION", "ไฟล์ภาพปกไม่ถูกต้อง");
+      }
+      const coverError = knowledgeCoverFileError({
+        name: file.name,
+        type: file.type,
+        size: file.size,
+      });
+      if (coverError) throw new ServiceError("VALIDATION", coverError);
+      const blobKey = knowledgeCoverBlobKey(articleId, newId("kcov"));
+      const previousKey = current.coverImage?.blobKey ?? null;
+      const cover: KnowledgeCoverImage = {
+        blobKey,
+        fileName: file.name,
+        mimeType: file.type || "application/octet-stream",
+        size: file.size,
+        uploadedAt: iso(),
+        uploadedBy: user.id,
+      };
+      await deps.files.put(blobKey, file);
+      try {
+        mutateKnowledge((data) => {
+          const article = find(data.knowledgeArticles, articleId, "บทความ");
+          if (article.archivedAt !== null)
+            throw new ServiceError("CONFLICT", "เก็บบทความนี้เข้าคลังแล้ว");
+          article.coverImage = cover;
+          article.updatedAt = iso();
+          article.updatedBy = user.id;
+        });
+      } catch (error) {
+        // Roll back the new blob; the previous cover file is untouched.
+        await removeArticleCoverBlobBestEffort(blobKey);
+        throw error;
+      }
+      // Only after a successful save, remove the replaced cover file.
+      if (previousKey !== null && previousKey !== blobKey) {
+        await removeArticleCoverBlobBestEffort(previousKey);
+      }
+      return copy(find(db().knowledgeArticles, articleId, "บทความ"));
+    },
+    async removeArticleCover(articleId) {
+      await wait();
+      const user = requireRole("admin");
+      const current = find(db().knowledgeArticles, articleId, "บทความ");
+      if (current.archivedAt !== null) throw new ServiceError("CONFLICT", "เก็บบทความนี้เข้าคลังแล้ว");
+      const previousKey = current.coverImage?.blobKey ?? null;
+      if (previousKey === null) return copy(current);
+      mutateKnowledge((data) => {
+        const article = find(data.knowledgeArticles, articleId, "บทความ");
+        if (article.archivedAt !== null) throw new ServiceError("CONFLICT", "เก็บบทความนี้เข้าคลังแล้ว");
+        article.coverImage = null;
+        article.updatedAt = iso();
+        article.updatedBy = user.id;
+      });
+      await removeArticleCoverBlobBestEffort(previousKey);
+      return copy(find(db().knowledgeArticles, articleId, "บทความ"));
+    },
+    async getArticleCover(articleId) {
+      await wait();
+      const user = actor();
+      const article = requireReadableArticle(articleId, user);
+      const cover = article.coverImage;
+      if (!cover) return null;
+      return deps.files.get(cover.blobKey);
     },
 
     async listUsers() {
@@ -1080,10 +1168,7 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
         PersonnelWorkloadView["evidenceAssessments"][number] & { cycle: number }
       >();
       for (const assessment of data.evidenceAssessments) {
-        if (
-          assessment.submissionId !== id ||
-          !activeAttachmentIds.has(assessment.attachmentId)
-        )
+        if (assessment.submissionId !== id || !activeAttachmentIds.has(assessment.attachmentId))
           continue;
         const previous = latestEvidenceAssessments.get(assessment.attachmentId);
         if (!previous || assessment.cycle > previous.cycle) {

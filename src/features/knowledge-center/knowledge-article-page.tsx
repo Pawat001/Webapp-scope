@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { formatDate } from "@/domain/format";
 import { getService } from "@/services";
 import { ARTICLE_TYPE_LABEL, articleStatus, knowledgeKeys } from "./knowledge-helpers";
+import { KnowledgeArticleCover } from "./article-cover";
 import { KnowledgeArticleEditor } from "./article-editor";
 import { KnowledgeAttachments } from "./attachments";
 import { RichTextContent } from "./rich-text";
@@ -96,6 +97,11 @@ export function KnowledgeArticlePage({ articleId }: { articleId: string }) {
           </Link>
         </Button>
       </div>
+      {article.coverImage && (
+        <div className="mx-auto mb-5 max-w-4xl">
+          <KnowledgeArticleCover articleId={article.id} hasCover variant="detail" />
+        </div>
+      )}
       <PageHeader
         title={article.title}
         description="ศูนย์คู่มือและประชาสัมพันธ์"

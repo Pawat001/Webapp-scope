@@ -107,6 +107,40 @@ export interface KnowledgeCategory {
   updatedBy: Id;
 }
 
+/** Cover image metadata, stored separately from article attachments. */
+export interface KnowledgeCoverImage {
+  blobKey: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  uploadedAt: string;
+  uploadedBy: Id;
+}
+
+export const KNOWLEDGE_COVER_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export const KNOWLEDGE_COVER_MAX_BYTES = 5 * 1024 * 1024;
+export const KNOWLEDGE_COVER_BLOB_PREFIX = "knowledge:cover:";
+
+/** Cover blobs use a unique key per upload so replacing never overwrites the previous file. */
+export function knowledgeCoverBlobKey(articleId: Id, coverId: Id): string {
+  return `${KNOWLEDGE_COVER_BLOB_PREFIX}${articleId}:${coverId}`;
+}
+
+/** Returns a Thai error message when a candidate cover file fails the rules, otherwise null. */
+export function knowledgeCoverFileError(file: {
+  name: string;
+  type: string;
+  size: number;
+}): string | null {
+  if (typeof file.name !== "string" || file.name.trim().length === 0) return "ชื่อไฟล์ไม่ถูกต้อง";
+  if (!(KNOWLEDGE_COVER_MIME_TYPES as readonly string[]).includes(file.type)) {
+    return "รองรับเฉพาะไฟล์ JPG, PNG และ WebP เท่านั้น";
+  }
+  if (!Number.isFinite(file.size) || file.size <= 0) return "ไฟล์ภาพไม่ถูกต้อง";
+  if (file.size > KNOWLEDGE_COVER_MAX_BYTES) return "ไฟล์ภาพมีขนาดเกิน 5 MB";
+  return null;
+}
+
 export interface KnowledgeArticle {
   id: Id;
   title: string;
@@ -116,6 +150,7 @@ export interface KnowledgeArticle {
   status: KnowledgeArticleStatus;
   isFeatured: boolean;
   attachmentIds: Id[];
+  coverImage: KnowledgeCoverImage | null;
   publishedAt: string | null;
   archivedAt: string | null;
   createdAt: string;

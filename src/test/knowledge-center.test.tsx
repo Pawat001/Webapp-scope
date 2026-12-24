@@ -10,7 +10,11 @@ import {
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAuthService, getService, resetPrototypeData } from "@/services";
-import type { KnowledgeAttachment, KnowledgeRichTextDocument } from "@/domain/knowledge";
+import type {
+  KnowledgeAttachment,
+  KnowledgeCoverImage,
+  KnowledgeRichTextDocument,
+} from "@/domain/knowledge";
 import { AppShell } from "@/app/app-shell";
 import { KnowledgeArticlePage } from "@/features/knowledge-center/knowledge-article-page";
 import { KnowledgePage } from "@/features/knowledge-center/knowledge-page";
@@ -269,6 +273,102 @@ describe("Knowledge Center UI", () => {
       params: { articleId: draft.id },
     });
     expect(await screen.findByText("ท่านเข้าถึงได้เฉพาะบทความที่เผยแพร่แล้ว")).toBeInTheDocument();
+  });
+
+  it("stages cover changes until save, updates cover queries, and renders covers on cards and details", async () => {
+    await signIn("admin");
+    const { article } = await seedCategoryAndArticle("draft");
+    const service = getService();
+    let coverImage: KnowledgeCoverImage | null = null;
+    let coverBlob: Blob | null = null;
+    vi.spyOn(service, "listArticles").mockImplementation(async () => [{ ...article, coverImage }]);
+    vi.spyOn(service, "getArticleById").mockImplementation(async () => ({
+      ...article,
+      coverImage,
+    }));
+    vi.spyOn(service, "getArticleCover").mockImplementation(async () => coverBlob);
+    vi.spyOn(service, "listKnowledgeAttachments").mockResolvedValue([]);
+    const setCoverSpy = vi
+      .spyOn(service, "setArticleCover")
+      .mockImplementation(async (_articleId, file) => {
+        coverImage = {
+          blobKey: `knowledge:cover:${article.id}:${file.name}`,
+          fileName: file.name,
+          mimeType: file.type,
+          size: file.size,
+          uploadedAt: new Date().toISOString(),
+          uploadedBy: "u_admin",
+        };
+        coverBlob = file;
+        return { ...article, coverImage };
+      });
+    vi.spyOn(service, "removeArticleCover").mockImplementation(async () => {
+      coverImage = null;
+      coverBlob = null;
+      return { ...article, coverImage: null };
+    });
+    let urlSequence = 0;
+    class TestURL extends URL {
+      static override createObjectURL = vi.fn(() => `blob:knowledge-cover-${++urlSequence}`);
+      static override revokeObjectURL = vi.fn();
+    }
+    vi.stubGlobal("URL", TestURL);
+    renderApp();
+
+    const openEditor = async () =>
+      fireEvent.click(await screen.findByRole("button", { name: `แก้ไข ${article.title}` }));
+    const chooseCover = (dialog: HTMLElement, file: File) => {
+      const input = dialog.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!input) throw new Error("cover file input missing");
+      fireEvent.change(input, { target: { files: [file] } });
+    };
+
+    await openEditor();
+    let dialog = await screen.findByRole("dialog", { name: "แก้ไขบทความ" });
+    chooseCover(dialog, new File(["cancelled"], "cancelled.png", { type: "image/png" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "ยกเลิก" }));
+    await waitFor(async () => {
+      expect((await service.getArticleById(article.id)).coverImage).toBeNull();
+    });
+    expect(setCoverSpy).not.toHaveBeenCalled();
+
+    await openEditor();
+    dialog = await screen.findByRole("dialog", { name: "แก้ไขบทความ" });
+    chooseCover(dialog, new File(["first cover"], "first.png", { type: "image/png" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "บันทึกการแก้ไข" }));
+    await waitFor(async () => {
+      expect((await service.getArticleById(article.id)).coverImage?.fileName).toBe("first.png");
+    });
+    const firstCardImage = await screen.findByRole("img", { name: "ภาพปกบทความ" });
+    const firstSrc = firstCardImage.getAttribute("src");
+    expect(firstSrc).toMatch(/^blob:knowledge-cover-/);
+
+    fireEvent.click(screen.getByRole("link", { name: "เปิดรายละเอียด" }));
+    expect(await screen.findByText("เนื้อหาบทความ")).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "ภาพปกบทความ" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "กลับศูนย์คู่มือฯ" }));
+    await screen.findByRole("button", { name: `แก้ไข ${article.title}` });
+
+    await openEditor();
+    dialog = await screen.findByRole("dialog", { name: "แก้ไขบทความ" });
+    chooseCover(dialog, new File(["second cover"], "second.webp", { type: "image/webp" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "บันทึกการแก้ไข" }));
+    await waitFor(async () => {
+      expect((await service.getArticleById(article.id)).coverImage?.fileName).toBe("second.webp");
+      expect(screen.getByRole("img", { name: "ภาพปกบทความ" }).getAttribute("src")).not.toBe(
+        firstSrc,
+      );
+    });
+
+    await openEditor();
+    dialog = await screen.findByRole("dialog", { name: "แก้ไขบทความ" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "นำภาพออก" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "บันทึกการแก้ไข" }));
+    await waitFor(async () => {
+      expect((await service.getArticleById(article.id)).coverImage).toBeNull();
+      expect(screen.queryByRole("img", { name: "ภาพปกบทความ" })).not.toBeInTheDocument();
+    });
+    expect(setCoverSpy).toHaveBeenCalledTimes(2);
   });
 
   it("downloads attached files by calling the article-scoped K1 service", async () => {

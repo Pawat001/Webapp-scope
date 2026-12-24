@@ -1,16 +1,9 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { KnowledgePage } from "@/features/knowledge-center/knowledge-page";
+import { createFileRoute, Outlet } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/knowledge")({
-  head: () => ({
-    meta: [
-      { title: "ศูนย์คู่มือและประชาสัมพันธ์ · ระบบประเมินภาระงาน" },
-      {
-        name: "description",
-        content: "ข่าว คู่มือ หลักเกณฑ์ และเอกสารสำหรับบุคลากร",
-      },
-      { name: "robots", content: "noindex" },
-    ],
-  }),
-  component: KnowledgePage,
+  component: KnowledgeLayoutRoute,
 });
+
+function KnowledgeLayoutRoute() {
+  return <Outlet />;
+}

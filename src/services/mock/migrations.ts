@@ -26,7 +26,12 @@ import type {
   KnowledgeAttachment,
   KnowledgeCategory,
 } from "@/domain/knowledge";
-import { isKnowledgeRichTextDocument } from "@/domain/knowledge";
+import {
+  KNOWLEDGE_COVER_BLOB_PREFIX,
+  KNOWLEDGE_COVER_MAX_BYTES,
+  KNOWLEDGE_COVER_MIME_TYPES,
+  isKnowledgeRichTextDocument,
+} from "@/domain/knowledge";
 
 type LegacyUser = Omit<User, "role"> & { role: Role | "reviewer" };
 
@@ -50,7 +55,7 @@ export interface LegacyEntryAssessmentState {
 }
 
 export interface MockDb {
-  schema: 3;
+  schema: 4;
   users: User[];
   periods: EvaluationPeriod[];
   versions: AssessmentVersion[];
@@ -70,8 +75,16 @@ export interface MockDb {
   knowledgeAttachments: KnowledgeAttachment[];
 }
 
+/** V3 knowledge articles predate the cover image field. */
+type KnowledgeArticleV3 = Omit<KnowledgeArticle, "coverImage">;
+
+type MockDbV3 = Omit<MockDb, "schema" | "knowledgeArticles"> & {
+  schema: 3;
+  knowledgeArticles: KnowledgeArticleV3[];
+};
+
 type MockDbV2 = Omit<
-  MockDb,
+  MockDbV3,
   "schema" | "knowledgeCategories" | "knowledgeArticles" | "knowledgeAttachments"
 > & { schema: 2 };
 
@@ -283,10 +296,35 @@ function assessmentFromLegacy(entry: WorkEntry, submission: Submission): Assessm
 
 export function migrateMockDb(input: unknown): MockDb {
   assert(isRecord(input), "ไม่สามารถอ่านฐานข้อมูลได้: รูปแบบ root ไม่ถูกต้อง");
-  if (input["schema"] === 3) {
+  if (input["schema"] === 4) {
     const compatible = structuredClone(input);
     validateMockDb(compatible);
     return compatible;
+  }
+  if (input["schema"] === 3) {
+    const compatible = structuredClone(input) as Record<string, unknown>;
+    if (!("archivedWorkloadEntries" in compatible)) compatible["archivedWorkloadEntries"] = [];
+    if (!("archivedAttachments" in compatible)) compatible["archivedAttachments"] = [];
+    if (!("knowledgeCategories" in compatible)) compatible["knowledgeCategories"] = [];
+    if (!("knowledgeAttachments" in compatible)) compatible["knowledgeAttachments"] = [];
+    assert(
+      Array.isArray(compatible["knowledgeArticles"]),
+      "ฐานข้อมูลไม่ถูกต้อง: knowledgeArticles ต้องเป็น Array",
+    );
+
+    const articles = compatible["knowledgeArticles"];
+
+    compatible["knowledgeArticles"] = articles.map((article, index) => {
+      assert(isRecord(article), `ฐานข้อมูลไม่ถูกต้อง: knowledgeArticles[${index}]`);
+
+      return {
+        ...article,
+        coverImage: "coverImage" in article ? article["coverImage"] : null,
+      };
+    });
+    const migrated = { ...compatible, schema: 4 };
+    validateMockDb(migrated);
+    return migrated;
   }
   if (input["schema"] === 2) {
     const compatible = structuredClone(input) as Record<string, unknown>;
@@ -295,9 +333,7 @@ export function migrateMockDb(input: unknown): MockDb {
     if (!("knowledgeCategories" in compatible)) compatible["knowledgeCategories"] = [];
     if (!("knowledgeArticles" in compatible)) compatible["knowledgeArticles"] = [];
     if (!("knowledgeAttachments" in compatible)) compatible["knowledgeAttachments"] = [];
-    const migrated = { ...compatible, schema: 3 };
-    validateMockDb(migrated);
-    return migrated;
+    return migrateMockDb({ ...compatible, schema: 3 });
   }
   assert(input["schema"] === 1, "ไม่รองรับ schema ของฐานข้อมูล จึงไม่เขียนทับข้อมูลเดิม");
   assertV1(input);
@@ -415,7 +451,7 @@ function assertRichTextDocument(value: unknown, field: string): void {
 }
 
 export function validateMockDb(value: unknown): asserts value is MockDb {
-  assert(isRecord(value) && value["schema"] === 3, "ฐานข้อมูล V3 ไม่ถูกต้อง");
+  assert(isRecord(value) && value["schema"] === 4, "ฐานข้อมูล V4 ไม่ถูกต้อง");
   for (const field of [
     "users",
     "periods",
@@ -592,6 +628,7 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
   const knowledgeAttachments = new Map(
     db.knowledgeAttachments.map((attachment) => [attachment.id, attachment]),
   );
+  const coverBlobKeys = new Set<string>();
   for (const category of db.knowledgeCategories) {
     assertString(category.id, "knowledgeCategories.id");
     assertString(category.name, `knowledgeCategories.${category.id}.name`);
@@ -650,6 +687,35 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
       users.has(article.createdBy) && users.has(article.updatedBy),
       `ผู้สร้างบทความไม่พบ: ${article.id}`,
     );
+    assert(
+      article.coverImage === null || isRecord(article.coverImage),
+      `ฐานข้อมูลไม่ถูกต้อง: knowledgeArticles.${article.id}.coverImage`,
+    );
+    if (article.coverImage !== null) {
+      const cover = article.coverImage;
+      assertString(cover.blobKey, `knowledgeArticles.${article.id}.coverImage.blobKey`);
+      assert(
+        cover.blobKey.startsWith(KNOWLEDGE_COVER_BLOB_PREFIX),
+        `cover blob key ต้องขึ้นต้นด้วย ${KNOWLEDGE_COVER_BLOB_PREFIX}: ${article.id}`,
+      );
+      assert(!coverBlobKeys.has(cover.blobKey), `พบ cover blob key ซ้ำ: ${cover.blobKey}`);
+      coverBlobKeys.add(cover.blobKey);
+      assertString(cover.fileName, `knowledgeArticles.${article.id}.coverImage.fileName`);
+      assert(cover.fileName.trim().length > 0, `ภาพปก ${article.id} ไม่มีชื่อไฟล์`);
+      assertString(cover.mimeType, `knowledgeArticles.${article.id}.coverImage.mimeType`);
+      assert(
+        (KNOWLEDGE_COVER_MIME_TYPES as readonly string[]).includes(cover.mimeType),
+        `ชนิดไฟล์ภาพปกไม่ถูกต้อง: ${article.id}`,
+      );
+      assertNumber(cover.size, `knowledgeArticles.${article.id}.coverImage.size`);
+      assert(
+        cover.size > 0 && cover.size <= KNOWLEDGE_COVER_MAX_BYTES,
+        `ขนาดภาพปกไม่ถูกต้อง: ${article.id}`,
+      );
+      assertString(cover.uploadedAt, `knowledgeArticles.${article.id}.coverImage.uploadedAt`);
+      assertString(cover.uploadedBy, `knowledgeArticles.${article.id}.coverImage.uploadedBy`);
+      assert(users.has(cover.uploadedBy), `ไม่พบผู้อัปโหลดภาพปก ${article.id}`);
+    }
     for (const attachmentId of article.attachmentIds) {
       const attachment = knowledgeAttachments.get(attachmentId);
       assert(attachment, `ไม่พบไฟล์แนบ ${attachmentId} ของบทความ ${article.id}`);
@@ -806,7 +872,7 @@ export function persistMockDb(
   }
 
   const persisted: MockDb = {
-    schema: 3,
+    schema: 4,
     users: structuredClone(runtime.users),
     periods: structuredClone(runtime.periods),
     versions: structuredClone(runtime.versions),
