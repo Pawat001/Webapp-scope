@@ -483,6 +483,8 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
       endDate: "2026-09-30",
       status: "closed",
       versionId: V1,
+      publishedAt: null,
+      publishedBy: null,
     },
     {
       id: "per_2570_1",
@@ -491,6 +493,8 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
       endDate: "2027-03-31",
       status: "open",
       versionId: V2,
+      publishedAt: null,
+      publishedBy: null,
     },
     {
       id: "per_2570_2",
@@ -499,6 +503,8 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
       endDate: "2027-09-30",
       status: "upcoming",
       versionId: V2,
+      publishedAt: null,
+      publishedBy: null,
     },
   ];
 

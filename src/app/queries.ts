@@ -1,9 +1,10 @@
 /** Data hooks: the only place where screens talk to the service layer for reads. */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { toast } from "sonner";
 import type { Id } from "@/domain/types";
 import { getService } from "@/services";
+import { subscribeToPublicationChanges } from "./publication-events";
 
 export const keys = {
   periods: ["periods"] as const,
@@ -13,6 +14,7 @@ export const keys = {
   summaries: (periodId: Id) => ["summaries", periodId] as const,
   bundle: (submissionId: Id) => ["bundle", submissionId] as const,
   personnelWorkload: (submissionId: Id) => ["personnel-workload", submissionId] as const,
+  personnelResult: (periodId: Id) => ["personnel-result", periodId] as const,
   mySubmissions: (userId: Id) => ["my-submissions", userId] as const,
   audit: ["audit"] as const,
 };
@@ -67,8 +69,65 @@ export function usePersonnelWorkloadView(submissionId: Id | undefined) {
   });
 }
 
+export function usePersonnelPublishedResult(periodId: Id | undefined) {
+  const queryClient = useQueryClient();
+  const result = useQuery({
+    queryKey: keys.personnelResult(periodId ?? "none"),
+    queryFn: () => getService().getMyPublishedResult(periodId ?? ""),
+    enabled: Boolean(periodId),
+    retry: false,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchOnReconnect: "always",
+  });
+
+  useEffect(() => {
+    const pending = new Map<Id, Promise<void>>();
+    const clearAndRecheck = (changedPeriodId: Id) => {
+      const queryKey = keys.personnelResult(changedPeriodId);
+      queryClient.setQueryData(queryKey, null);
+      if (pending.has(changedPeriodId)) return;
+
+      const task = queryClient
+        .cancelQueries({ queryKey, exact: true }, { revert: false })
+        .then(() => {
+          queryClient.setQueryData(queryKey, null);
+          if (changedPeriodId === periodId) {
+            return queryClient.invalidateQueries({ queryKey, exact: true });
+          }
+          return undefined;
+        })
+        .then(() => undefined)
+        .finally(() => pending.delete(changedPeriodId));
+      pending.set(changedPeriodId, task);
+    };
+    const unsubscribe = subscribeToPublicationChanges((changedPeriodId) => {
+      clearAndRecheck(changedPeriodId);
+    });
+    const recheckSelectedPeriod = () => {
+      if (periodId) clearAndRecheck(periodId);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") recheckSelectedPeriod();
+    };
+
+    window.addEventListener("focus", recheckSelectedPeriod);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", recheckSelectedPeriod);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [periodId, queryClient]);
+
+  return result;
+}
+
 export function useAudit(limit = 8) {
-  return useQuery({ queryKey: [...keys.audit, limit], queryFn: () => getService().listAudit(limit) });
+  return useQuery({
+    queryKey: [...keys.audit, limit],
+    queryFn: () => getService().listAudit(limit),
+  });
 }
 
 export function errorMessage(error: unknown): string {
@@ -78,15 +137,18 @@ export function errorMessage(error: unknown): string {
 /** Runs a write, shows a message on failure and returns undefined instead of throwing. */
 export function useAction() {
   const queryClient = useQueryClient();
-  const run = useCallback(async <T>(work: () => Promise<T>, success?: string): Promise<T | undefined> => {
-    try {
-      const result = await work();
-      if (success) toast.success(success);
-      return result;
-    } catch (error) {
-      toast.error(errorMessage(error));
-      return undefined;
-    }
-  }, []);
+  const run = useCallback(
+    async <T>(work: () => Promise<T>, success?: string): Promise<T | undefined> => {
+      try {
+        const result = await work();
+        if (success) toast.success(success);
+        return result;
+      } catch (error) {
+        toast.error(errorMessage(error));
+        return undefined;
+      }
+    },
+    [],
+  );
   return { run, queryClient };
 }

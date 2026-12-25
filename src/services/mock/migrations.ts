@@ -34,11 +34,12 @@ import {
 } from "@/domain/knowledge";
 
 type LegacyUser = Omit<User, "role"> & { role: Role | "reviewer" };
+type LegacyPeriod = Omit<EvaluationPeriod, "publishedAt" | "publishedBy">;
 
 export interface MockDbV1 {
   schema: 1;
   users: LegacyUser[];
-  periods: EvaluationPeriod[];
+  periods: LegacyPeriod[];
   versions: AssessmentVersion[];
   nodes: AssessmentNode[];
   submissions: Submission[];
@@ -55,7 +56,7 @@ export interface LegacyEntryAssessmentState {
 }
 
 export interface MockDb {
-  schema: 4;
+  schema: 5;
   users: User[];
   periods: EvaluationPeriod[];
   versions: AssessmentVersion[];
@@ -296,10 +297,22 @@ function assessmentFromLegacy(entry: WorkEntry, submission: Submission): Assessm
 
 export function migrateMockDb(input: unknown): MockDb {
   assert(isRecord(input), "ไม่สามารถอ่านฐานข้อมูลได้: รูปแบบ root ไม่ถูกต้อง");
-  if (input["schema"] === 4) {
+  if (input["schema"] === 5) {
     const compatible = structuredClone(input);
     validateMockDb(compatible);
     return compatible;
+  }
+  if (input["schema"] === 4) {
+    const compatible = structuredClone(input) as Record<string, unknown>;
+    assertArray(compatible["periods"], "periods");
+    compatible["periods"] = compatible["periods"].map((period, index) => {
+      assert(isRecord(period), `ฐานข้อมูลไม่ถูกต้อง: periods[${index}] ต้องเป็นวัตถุ`);
+      const { publishedAt: _publishedAt, publishedBy: _publishedBy, ...existing } = period;
+      return { ...existing, publishedAt: null, publishedBy: null };
+    });
+    compatible["schema"] = 5;
+    validateMockDb(compatible);
+    return compatible as unknown as MockDb;
   }
   if (input["schema"] === 3) {
     const compatible = structuredClone(input) as Record<string, unknown>;
@@ -322,9 +335,7 @@ export function migrateMockDb(input: unknown): MockDb {
         coverImage: "coverImage" in article ? article["coverImage"] : null,
       };
     });
-    const migrated = { ...compatible, schema: 4 };
-    validateMockDb(migrated);
-    return migrated;
+    return migrateMockDb({ ...compatible, schema: 4 });
   }
   if (input["schema"] === 2) {
     const compatible = structuredClone(input) as Record<string, unknown>;
@@ -389,7 +400,11 @@ export function migrateMockDb(input: unknown): MockDb {
   const migrated: MockDbV2 = {
     schema: 2,
     users,
-    periods: structuredClone(v1.periods),
+    periods: v1.periods.map((period) => ({
+      ...structuredClone(period),
+      publishedAt: null,
+      publishedBy: null,
+    })),
     versions: structuredClone(v1.versions),
     nodes: structuredClone(v1.nodes),
     submissions,
@@ -451,7 +466,7 @@ function assertRichTextDocument(value: unknown, field: string): void {
 }
 
 export function validateMockDb(value: unknown): asserts value is MockDb {
-  assert(isRecord(value) && value["schema"] === 4, "ฐานข้อมูล V4 ไม่ถูกต้อง");
+  assert(isRecord(value) && value["schema"] === 5, "ฐานข้อมูล V5 ไม่ถูกต้อง");
   for (const field of [
     "users",
     "periods",
@@ -480,6 +495,25 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
   }
 
   const db = value as unknown as MockDb;
+  db.periods.forEach((period, index) => {
+    assert(isRecord(period), `ฐานข้อมูลไม่ถูกต้อง: periods[${index}]`);
+    assertNullableString(period.publishedAt, `periods[${index}].publishedAt`);
+    assertNullableString(period.publishedBy, `periods[${index}].publishedBy`);
+    assert(
+      period.publishedAt === null ||
+        (typeof period.publishedAt === "string" && !Number.isNaN(Date.parse(period.publishedAt))),
+      `ฐานข้อมูลไม่ถูกต้อง: periods[${index}].publishedAt`,
+    );
+    assert(
+      period.publishedBy === null ||
+        (typeof period.publishedBy === "string" && period.publishedBy.trim().length > 0),
+      `ฐานข้อมูลไม่ถูกต้อง: periods[${index}].publishedBy`,
+    );
+    assert(
+      (period.publishedAt === null) === (period.publishedBy === null),
+      `ฐานข้อมูลไม่ถูกต้อง: periods[${index}] publication metadata must be paired`,
+    );
+  });
   assertIds(db.users, "users");
   assertIds(db.periods, "periods");
   assertIds(db.versions, "versions");
@@ -872,7 +906,7 @@ export function persistMockDb(
   }
 
   const persisted: MockDb = {
-    schema: 4,
+    schema: 5,
     users: structuredClone(runtime.users),
     periods: structuredClone(runtime.periods),
     versions: structuredClone(runtime.versions),

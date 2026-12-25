@@ -78,6 +78,7 @@ export interface SubmissionBundle {
   nodes: AssessmentNode[];
   entries: WorkEntry[];
   history: ReviewEvent[];
+  evidenceAssessments: EvidenceAssessment[];
 }
 
 export type PersonnelFieldType = Exclude<FieldType, "score">;
@@ -112,6 +113,14 @@ export interface PersonnelWorkloadView {
   entries: WorkloadEntry[];
   revisionRequests: RevisionRequest[];
   evidenceAssessments: PersonnelEvidenceAssessment[];
+}
+
+/** Published scores for one Personnel member; contains no review or evidence metadata. */
+export interface PersonnelPublishedResult {
+  period: Pick<EvaluationPeriod, "id" | "name" | "publishedAt">;
+  submissionId: Id;
+  items: Array<{ entryId: Id; nodeId: Id; criterionTitle: string; score: number }>;
+  totalScore: number;
 }
 
 /** Full review read model for Admin-facing screens. */
@@ -191,6 +200,8 @@ export interface AssessmentService {
   createPeriod(input: PeriodInput): Promise<EvaluationPeriod>;
   updatePeriod(id: Id, input: PeriodInput): Promise<EvaluationPeriod>;
   setPeriodStatus(id: Id, status: PeriodStatus): Promise<EvaluationPeriod>;
+  publishPeriod(id: Id): Promise<EvaluationPeriod>;
+  unpublishPeriod(id: Id, reason: string): Promise<EvaluationPeriod>;
   deletePeriod(id: Id): Promise<void>;
 
   // Criteria versions
@@ -223,6 +234,7 @@ export interface AssessmentService {
   /** @deprecated Transitional Admin-only combined model; use the role-specific views for new code. */
   getSubmissionBundle(id: Id): Promise<SubmissionBundle>;
   getPersonnelWorkloadView(id: Id): Promise<PersonnelWorkloadView>;
+  getMyPublishedResult(periodId: Id): Promise<PersonnelPublishedResult | null>;
   getAdminAssessmentView(id: Id): Promise<AdminAssessmentView>;
   /** Returns the staff member's assessment for the round, creating a draft when none exists. */
   getOrCreateSubmission(userId: Id, periodId: Id): Promise<Submission>;

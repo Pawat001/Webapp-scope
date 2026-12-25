@@ -25,6 +25,8 @@ export interface EvaluationPeriod {
   status: PeriodStatus;
   /** Criteria version this period is assessed against. */
   versionId: Id;
+  publishedAt: string | null;
+  publishedBy: Id | null;
 }
 
 export interface AssessmentVersion {

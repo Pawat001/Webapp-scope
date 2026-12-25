@@ -573,6 +573,49 @@ describe("criteria protection and versions", () => {
 });
 
 describe("staff submission and review", () => {
+  it("returns only own approved scores for published periods and revokes access on unpublish", async () => {
+    as("u_p1");
+    await expect(service.getMyPublishedResult("per_2569_2")).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(service.getMyPublishedResult("per_2570_1")).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    const ownSubmissions = await service.listMySubmissions("u_p1");
+    expect(JSON.stringify(ownSubmissions)).not.toMatch(/proposedScore|approvedScore|scoreInput/);
+    const workload = await service.getPersonnelWorkloadView("sub_p1_old");
+    expect(JSON.stringify(workload)).not.toMatch(
+      /proposedScore|approvedScore|scoreInput|reviewerId/,
+    );
+    as("u_admin");
+    await service.publishPeriod("per_2569_2");
+    as("u_p1");
+    const result = await service.getMyPublishedResult("per_2569_2");
+    expect(result).not.toBeNull();
+    expect(result?.items.length).toBeGreaterThan(0);
+    expect(result?.totalScore).toBeGreaterThan(0);
+    expect(JSON.stringify(result)).not.toMatch(/proposed|comment|review|evidence|audit|userId/);
+    await expect(service.getMyPublishedResult("per_2570_1")).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    as("u_admin");
+    await service.unpublishPeriod("per_2569_2", "ทดสอบยกเลิกเผยแพร่");
+    as("u_p1");
+    await expect(service.getMyPublishedResult("per_2569_2")).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    await expect(service.getMyPublishedResult("missing-period")).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("denies non-Personnel access to the published result read model", async () => {
+    as("u_admin");
+    await expect(service.getMyPublishedResult("per_2569_2")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+  });
+
   it("renders the Personnel workload model without score or review details", async () => {
     as("u_p1");
     const view = await service.getPersonnelWorkloadView("sub_p1");
@@ -796,6 +839,92 @@ describe("staff submission and review", () => {
 });
 
 describe("Phase 2.2 — period lifecycle, authorization, workflow, scoring, evidence, and audit", () => {
+  it("publishes only complete periods with an approved submission and audits publish/unpublish", async () => {
+    const kv = memoryKeyValueStore();
+    const db = buildSeed(1);
+    const approved = db.submissions.find((submission) => submission.id === "sub_p5");
+    const rejected = db.submissions.find((submission) => submission.id === "sub_p1_old");
+    if (!approved || !rejected) throw new Error("seed submissions missing");
+    approved.periodId = "per_2570_2";
+    rejected.periodId = "per_2570_2";
+    rejected.status = "rejected";
+    kv.set(MOCK_DB_KEY, JSON.stringify(db));
+    let now = Date.parse("2027-01-02T03:04:05.000Z");
+    service = createMockService({
+      kv,
+      files: memoryFileStore(),
+      getActorId: () => actorId,
+      now: () => now,
+    });
+    const published = await service.publishPeriod("per_2570_2");
+    expect(published).toMatchObject({
+      publishedAt: "2027-01-02T03:04:05.000Z",
+      publishedBy: "u_admin",
+    });
+    await expect(service.publishPeriod("per_2570_2")).rejects.toMatchObject({ code: "CONFLICT" });
+    const beforeUnpublish = await service.getAdminAssessmentView("sub_p5");
+    await expect(service.unpublishPeriod("per_2570_2", "  ")).rejects.toMatchObject({
+      code: "VALIDATION",
+    });
+    now += 1000;
+    const unpublished = await service.unpublishPeriod("per_2570_2", "แก้ไขผลก่อนเผยแพร่ใหม่");
+    expect(unpublished).toMatchObject({ publishedAt: null, publishedBy: null });
+    expect((await service.getAdminAssessmentView("sub_p5")).assessments).toEqual(
+      beforeUnpublish.assessments,
+    );
+    await expect(service.unpublishPeriod("per_2570_2", "again")).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    const audit = await service.listAudit(10);
+    expect(audit[0]).toMatchObject({
+      actorId: "u_admin",
+      action: "period.unpublish_results",
+      targetType: "period",
+      targetId: "per_2570_2",
+      message: expect.stringContaining("แก้ไขผลก่อนเผยแพร่ใหม่"),
+      at: "2027-01-02T03:04:06.000Z",
+    });
+    expect(audit[1]).toMatchObject({
+      actorId: "u_admin",
+      action: "period.publish_results",
+      targetType: "period",
+      targetId: "per_2570_2",
+      at: "2027-01-02T03:04:05.000Z",
+    });
+  });
+
+  it.each(["draft", "submitted", "under_review", "revision_required", "resubmitted"] as const)(
+    "blocks publication for %s submissions",
+    async (status) => {
+      const kv = memoryKeyValueStore();
+      const db = buildSeed(1);
+      db.submissions[0]!.periodId = "per_2570_2";
+      db.submissions[0]!.status = status;
+      db.submissions[1]!.periodId = "per_2570_2";
+      db.submissions[1]!.status = "approved";
+      kv.set(MOCK_DB_KEY, JSON.stringify(db));
+      service = createMockService({ kv, files: memoryFileStore(), getActorId: () => actorId });
+      await expect(service.publishPeriod("per_2570_2")).rejects.toMatchObject({ code: "CONFLICT" });
+    },
+  );
+
+  it("blocks empty and rejected-only periods, ignores Personnel without submissions, and enforces Admin", async () => {
+    const kv = memoryKeyValueStore();
+    const db = buildSeed(1);
+    db.submissions[0]!.periodId = "per_2570_2";
+    db.submissions[0]!.status = "rejected";
+    kv.set(MOCK_DB_KEY, JSON.stringify(db));
+    service = createMockService({ kv, files: memoryFileStore(), getActorId: () => actorId });
+    await expect(service.publishPeriod("per_2570_2")).rejects.toMatchObject({ code: "CONFLICT" });
+    as("u_p1");
+    await expect(service.publishPeriod("per_2570_2")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    as("u_admin");
+    const emptyPeriodDb = buildSeed(1);
+    kv.set(MOCK_DB_KEY, JSON.stringify(emptyPeriodDb));
+    service = createMockService({ kv, files: memoryFileStore(), getActorId: () => actorId });
+    await expect(service.publishPeriod("per_2570_2")).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
   it("allows Admin to open, close, and reopen periods while blocking Personnel", async () => {
     as("u_p1");
     await expect(service.setPeriodStatus("per_2570_1", "closed")).rejects.toMatchObject({

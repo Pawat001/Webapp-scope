@@ -218,12 +218,64 @@ describe("mock database migrations", () => {
     expect(migrated.auditEvents).toEqual(v1.auditEvents);
     expect(migrated.users.find((user) => user.id === "u_rev")?.role).toBe("admin");
     expect(migrated.users.find((user) => user.id === "u_p1")?.role).toBe("personnel");
-    expect(migrated.periods).toEqual(v1.periods);
+    expect(migrated.periods).toEqual(
+      v1.periods.map((period) => ({ ...period, publishedAt: null, publishedBy: null })),
+    );
   });
 
   it("is idempotent when an already-migrated database is loaded again", () => {
     const migrated = migrateMockDb(v1);
     expect(migrateMockDb(migrated)).toEqual(migrated);
+  });
+
+  it("migrates V1, V2, V3, and V4 data to V5 with unpublished periods and preserves records", () => {
+    const v5FromV1 = migrateMockDb(v1);
+    const v4 = structuredClone(v5FromV1) as unknown as Record<string, unknown>;
+    v4["schema"] = 4;
+    (v4["periods"] as Array<Record<string, unknown>>).forEach((period) => {
+      delete period["publishedAt"];
+      delete period["publishedBy"];
+    });
+    const v5FromV4 = migrateMockDb(v4);
+    const v3 = structuredClone(v4);
+    v3["schema"] = 3;
+    (v3["knowledgeArticles"] as Array<Record<string, unknown>>).forEach(
+      (article) => delete article["coverImage"],
+    );
+    const v5FromV3 = migrateMockDb(v3);
+    const v2 = structuredClone(v3);
+    v2["schema"] = 2;
+    delete v2["knowledgeCategories"];
+    delete v2["knowledgeArticles"];
+    delete v2["knowledgeAttachments"];
+    const v5FromV2 = migrateMockDb(v2);
+    for (const migrated of [v5FromV1, v5FromV2, v5FromV3, v5FromV4]) {
+      expect(migrated.schema).toBe(5);
+      expect(
+        migrated.periods.every(
+          (period) => period.publishedAt === null && period.publishedBy === null,
+        ),
+      ).toBe(true);
+      expect(migrated.submissions).toEqual(v5FromV1.submissions);
+      expect(migrated.assessments).toEqual(v5FromV1.assessments);
+      expect(migrated.evidenceAssessments).toEqual(v5FromV1.evidenceAssessments);
+      expect(migrated.reviewEvents).toEqual(v5FromV1.reviewEvents);
+      expect(migrated.auditEvents).toEqual(v5FromV1.auditEvents);
+    }
+  });
+
+  it("rejects malformed V5 publication metadata", () => {
+    const valid = migrateMockDb(v1);
+    for (const patch of [
+      { publishedAt: 123, publishedBy: "u_admin" },
+      { publishedAt: "not-a-date", publishedBy: "u_admin" },
+      { publishedAt: "2027-01-01T00:00:00.000Z", publishedBy: null },
+      { publishedAt: null, publishedBy: "u_admin" },
+    ]) {
+      const malformed = structuredClone(valid);
+      Object.assign(malformed.periods[0]!, patch);
+      expect(() => migrateMockDb(malformed)).toThrow(MockDbMigrationError);
+    }
   });
 
   it("migrates the frozen pre-Phase-2.1 fixture and preserves contributorRole as a fact", () => {
@@ -414,7 +466,7 @@ describe("mock database migrations", () => {
 
     await service.listPeriods();
     const persisted = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
-    expect(persisted.schema).toBe(4);
+    expect(persisted.schema).toBe(5);
     expect(persisted.workloadEntries).toHaveLength(v1.entries.length);
     expect(persisted.legacyAssessmentSnapshots).toHaveLength(v1.entries.length);
     expect(persisted.auditEvents).toEqual(v1.auditEvents);
@@ -444,7 +496,7 @@ describe("mock database migrations", () => {
 
     await service.listPeriods();
     const upgraded = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
-    expect(upgraded.schema).toBe(4);
+    expect(upgraded.schema).toBe(5);
     expect(upgraded.workloadEntries).toEqual(v2.workloadEntries);
     expect(upgraded.assessments).toEqual(v2.assessments);
     expect(upgraded.evidenceAssessments).toEqual(v2.evidenceAssessments);
@@ -493,7 +545,7 @@ describe("mock database migrations", () => {
 
     const upgraded = migrateMockDb(schema3);
 
-    expect(upgraded.schema).toBe(4);
+    expect(upgraded.schema).toBe(5);
     expect(upgraded.knowledgeArticles[0]?.coverImage).toBeNull();
   });
   it("rejects V3 data when knowledgeArticles is not an array", () => {

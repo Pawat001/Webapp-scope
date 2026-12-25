@@ -4,6 +4,7 @@
  */
 import { createNode as makeNode, newId, pendingReview } from "@/domain/factories";
 import {
+  entryScore,
   computeEntryScore,
   computeTotals,
   grandTotal,
@@ -68,6 +69,7 @@ import {
   type PersonnelWorkloadCriterion,
   type PersonnelWorkloadField,
   type PersonnelWorkloadView,
+  type PersonnelPublishedResult,
 } from "../assessment-service";
 import {
   hydrateMockDb,
@@ -758,7 +760,13 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
       requireRole("admin");
       const valid = validatePeriodInput(input);
       find(db().versions, valid.versionId, "ฉบับเกณฑ์");
-      const period = { id: newId("per"), status: "upcoming" as const, ...valid };
+      const period = {
+        id: newId("per"),
+        status: "upcoming" as const,
+        ...valid,
+        publishedAt: null,
+        publishedBy: null,
+      };
       db().periods.push(period);
       audit("period", `สร้างรอบการประเมิน ${period.name}`, {
         action: "period.create",
@@ -821,6 +829,54 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
               : "ตั้งเป็นรอบถัดไป: รอบการประเมิน";
       audit("period", `${label} ${period.name}`, {
         action,
+        targetType: "period",
+        targetId: period.id,
+      });
+      commit();
+      return copy(period);
+    },
+    async publishPeriod(id) {
+      await wait();
+      const publisher = requireRole("admin");
+      const data = db();
+      const period = find(data.periods, id, "รอบการประเมิน");
+      if (period.publishedAt !== null) {
+        throw new ServiceError("CONFLICT", "รอบการประเมินนี้เผยแพร่ผลแล้ว");
+      }
+      const submissions = data.submissions.filter((submission) => submission.periodId === id);
+      const unfinished = submissions.filter(
+        (submission) => submission.status !== "approved" && submission.status !== "rejected",
+      );
+      if (unfinished.length > 0) {
+        throw new ServiceError("CONFLICT", "ยังมีแบบประเมินที่ดำเนินการไม่เสร็จ จึงเผยแพร่ผลไม่ได้");
+      }
+      if (!submissions.some((submission) => submission.status === "approved")) {
+        throw new ServiceError("CONFLICT", "ต้องมีแบบประเมินที่อนุมัติแล้วอย่างน้อย 1 ฉบับก่อนเผยแพร่ผล");
+      }
+      period.publishedAt = iso();
+      period.publishedBy = publisher.id;
+      audit("period", `เผยแพร่ผลการประเมิน ${period.name}`, {
+        action: "period.publish_results",
+        targetType: "period",
+        targetId: period.id,
+      });
+      commit();
+      return copy(period);
+    },
+    async unpublishPeriod(id, reason) {
+      await wait();
+      const publisher = requireRole("admin");
+      if (typeof reason !== "string" || !reason.trim()) {
+        throw new ServiceError("VALIDATION", "กรุณาระบุเหตุผลในการยกเลิกการเผยแพร่");
+      }
+      const period = find(db().periods, id, "รอบการประเมิน");
+      if (period.publishedAt === null) {
+        throw new ServiceError("CONFLICT", "รอบการประเมินนี้ยังไม่ได้เผยแพร่ผล");
+      }
+      period.publishedAt = null;
+      period.publishedBy = null;
+      audit("period", `ยกเลิกการเผยแพร่ผล ${period.name}: ${reason.trim()}`, {
+        action: "period.unpublish_results",
         targetType: "period",
         targetId: period.id,
       });
@@ -1113,6 +1169,7 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
         history: data.reviewEvents
           .filter((e) => e.submissionId === id)
           .sort((a, b) => a.at.localeCompare(b.at)),
+        evidenceAssessments: data.evidenceAssessments.filter((item) => item.submissionId === id),
       });
     },
     async getPersonnelWorkloadView(id): Promise<PersonnelWorkloadView> {
@@ -1198,6 +1255,46 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
         evidenceAssessments: [...latestEvidenceAssessments.values()].map(
           ({ attachmentId, status, reason }) => ({ attachmentId, status, reason }),
         ),
+      });
+    },
+    async getMyPublishedResult(periodId): Promise<PersonnelPublishedResult | null> {
+      await wait();
+      const personnel = requireRole("personnel");
+      const data = db();
+      let period = find(data.periods, periodId, "รอบการประเมิน");
+      const stored = deps.kv.get(MOCK_DB_KEY);
+      if (stored !== null) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(stored) as unknown;
+        } catch {
+          throw new MockDbMigrationError("อ่านข้อมูลที่บันทึกไว้ไม่ได้ (JSON ไม่ถูกต้อง) ข้อมูลเดิมยังไม่ถูกแก้ไข");
+        }
+        const latest = migrateMockDb(parsed);
+        period = find(latest.periods, periodId, "รอบการประเมิน");
+      }
+      if (period.publishedAt === null) {
+        throw new ServiceError("CONFLICT", "ผลการประเมินรอบนี้ยังไม่ได้เผยแพร่");
+      }
+      const submission = data.submissions.find(
+        (item) => item.periodId === periodId && item.userId === personnel.id,
+      );
+      if (!submission || submission.status !== "approved") return null;
+      const nodes = versionNodes(submission.versionId);
+      const nodeById = new Map(nodes.map((node) => [node.id, node]));
+      const entries = data.entries.filter((entry) => entry.submissionId === submission.id);
+      const approvedEntries = entries.filter((entry) => entry.review.decision === "approved");
+      const totals = computeTotals(nodes, entries, "approved");
+      return copy({
+        period: { id: period.id, name: period.name, publishedAt: period.publishedAt },
+        submissionId: submission.id,
+        items: approvedEntries.map((entry) => ({
+          entryId: entry.id,
+          nodeId: entry.nodeId,
+          criterionTitle: nodeById.get(entry.nodeId)?.title ?? "",
+          score: entryScore(entry, "approved"),
+        })),
+        totalScore: grandTotal(nodes, totals),
       });
     },
     async getAdminAssessmentView(id): Promise<AdminAssessmentView> {
