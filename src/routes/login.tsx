@@ -4,7 +4,7 @@ import { LoginPage } from "@/features/auth/login-page";
 export const Route = createFileRoute("/login")({
   head: () => ({
     meta: [
-      { title: "เข้าสู่ระบบ · Scholar Load Compass" },
+      { title: "เข้าสู่ระบบ · ระบบประเมินบุคลากรสายวิชาการ" },
       { name: "description", content: "เข้าสู่ระบบประเมินภาระงานสายวิชาการ" },
       { name: "robots", content: "noindex" },
     ],

@@ -44,7 +44,7 @@ export function LoginPage() {
         <div className="mb-7 flex items-center gap-3">
           <img src="/Rmutp.png" alt="" className="size-12" />
           <div>
-            <p className="text-sm font-medium text-muted-foreground">Scholar Load Compass</p>
+            <p className="text-sm font-medium text-muted-foreground">ระบบประเมินบุคลากรสายวิชาการ</p>
             <h1 id="login-title" className="text-xl font-semibold">
               เข้าสู่ระบบ
             </h1>

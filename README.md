@@ -1,4 +1,4 @@
-# Scholar Load Compass
+# ระบบประเมินบุคลากรสายวิชาการ
 
 MASTER PROMPT: Build a Professional Academic Workload Assessment System
 
