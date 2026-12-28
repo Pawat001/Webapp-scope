@@ -31,7 +31,15 @@ import { IS_PROTOTYPE_DATA, resetPrototypeData } from "@/services";
 import { SessionProvider, useSession } from "./session";
 
 interface NavItem {
-  to: "/" | "/criteria" | "/periods" | "/my-assessment" | "/my-results" | "/reviews" | "/knowledge";
+  to:
+    | "/"
+    | "/criteria"
+    | "/periods"
+    | "/my-assessment"
+    | "/my-results"
+    | "/my-profile"
+    | "/reviews"
+    | "/knowledge";
   label: string;
   icon: LucideIcon;
   roles: Role[];
@@ -42,6 +50,7 @@ const NAV: NavItem[] = [
   { to: "/knowledge", label: "ศูนย์คู่มือและประชาสัมพันธ์", icon: BookOpen, roles: ["admin", "personnel"] },
   { to: "/my-assessment", label: "แบบประเมินของฉัน", icon: FileText, roles: ["personnel"] },
   { to: "/my-results", label: "ผลการประเมินของฉัน", icon: ClipboardCheck, roles: ["personnel"] },
+  { to: "/my-profile", label: "โปรไฟล์ของฉัน", icon: FileText, roles: ["personnel"] },
   { to: "/reviews", label: "ตรวจประเมิน", icon: ClipboardCheck, roles: ["admin"] },
   { to: "/criteria", label: "เกณฑ์การประเมิน", icon: ListTree, roles: ["admin"] },
   { to: "/periods", label: "รอบและฉบับเกณฑ์", icon: CalendarRange, roles: ["admin"] },

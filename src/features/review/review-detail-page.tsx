@@ -51,6 +51,7 @@ import { getService, type EntryReviewInput } from "@/services";
 import { EntryReviewPanel } from "./entry-review-panel";
 import { HistoryTimeline } from "./history-timeline";
 import { EvidenceReviewPanel } from "./evidence-review-panel";
+import { EmployeeProfileDialog } from "@/features/profile/employee-profile-dialog";
 
 const ACTION_TEXT: Record<
   Exclude<ReviewAction, "start">,
@@ -90,6 +91,7 @@ export function ReviewDetailPage({ submissionId }: { submissionId: Id }) {
   const [actionComment, setActionComment] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const model = useMemo(() => {
     if (!bundle) return null;
@@ -162,7 +164,16 @@ export function ReviewDetailPage({ submissionId }: { submissionId: Id }) {
         <ArrowLeft className="size-4" aria-hidden /> กลับไปรายการแบบประเมิน
       </Link>
       <PageHeader
-        title={user.name}
+        title={
+          <button
+            type="button"
+            className="text-left text-primary underline-offset-4 hover:underline"
+            aria-haspopup="dialog"
+            onClick={() => setProfileOpen(true)}
+          >
+            {user.name}
+          </button>
+        }
         description={`${user.position} · ${user.department} · ${bundle.period.name} · ${bundle.version.name}`}
         actions={
           <>
@@ -222,6 +233,11 @@ export function ReviewDetailPage({ submissionId }: { submissionId: Id }) {
             )}
           </>
         }
+      />
+      <EmployeeProfileDialog
+        submissionId={submission.id}
+        open={profileOpen}
+        onOpenChange={setProfileOpen}
       />
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

@@ -228,7 +228,7 @@ describe("mock database migrations", () => {
     expect(migrateMockDb(migrated)).toEqual(migrated);
   });
 
-  it("migrates V1, V2, V3, and V4 data to V5 with unpublished periods and preserves records", () => {
+  it("migrates V1, V2, V3, and V4 data to V6 with unpublished periods and preserves records", () => {
     const v5FromV1 = migrateMockDb(v1);
     const v4 = structuredClone(v5FromV1) as unknown as Record<string, unknown>;
     v4["schema"] = 4;
@@ -250,7 +250,7 @@ describe("mock database migrations", () => {
     delete v2["knowledgeAttachments"];
     const v5FromV2 = migrateMockDb(v2);
     for (const migrated of [v5FromV1, v5FromV2, v5FromV3, v5FromV4]) {
-      expect(migrated.schema).toBe(5);
+      expect(migrated.schema).toBe(6);
       expect(
         migrated.periods.every(
           (period) => period.publishedAt === null && period.publishedBy === null,
@@ -264,7 +264,27 @@ describe("mock database migrations", () => {
     }
   });
 
-  it("rejects malformed V5 publication metadata", () => {
+  it("adds fictional profiles and null snapshots when upgrading existing V5 data", () => {
+    const current = migrateMockDb(v1);
+    const v5 = structuredClone(current) as unknown as Record<string, unknown>;
+    v5["schema"] = 5;
+    delete v5["employeeProfiles"];
+    (v5["submissions"] as Array<Record<string, unknown>>).forEach((submission) => {
+      delete submission["assessmentProfileSnapshot"];
+    });
+
+    const migrated = migrateMockDb(v5);
+    expect(migrated.employeeProfiles).toHaveLength(6);
+    expect(migrated.employeeProfiles.find((profile) => profile.userId === "u_p1")).toMatchObject({
+      userId: "u_p1",
+      employeeId: "EMP-SAMPLE-01",
+      fullName: "บุคลากรตัวอย่าง 01",
+      email: "employee-01@example.test",
+    });
+    expect(migrated.submissions[0]?.assessmentProfileSnapshot).toBeNull();
+  });
+
+  it("rejects malformed V6 publication metadata", () => {
     const valid = migrateMockDb(v1);
     for (const patch of [
       { publishedAt: 123, publishedBy: "u_admin" },
@@ -466,7 +486,7 @@ describe("mock database migrations", () => {
 
     await service.listPeriods();
     const persisted = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
-    expect(persisted.schema).toBe(5);
+    expect(persisted.schema).toBe(6);
     expect(persisted.workloadEntries).toHaveLength(v1.entries.length);
     expect(persisted.legacyAssessmentSnapshots).toHaveLength(v1.entries.length);
     expect(persisted.auditEvents).toEqual(v1.auditEvents);
@@ -479,6 +499,7 @@ describe("mock database migrations", () => {
       knowledgeCategories: _categories,
       knowledgeArticles: _articles,
       knowledgeAttachments: _knowledgeAttachments,
+      employeeProfiles: _employeeProfiles,
       ...v2Data
     } = migratedV1;
     const v2 = { ...v2Data, schema: 2 as const };
@@ -496,7 +517,7 @@ describe("mock database migrations", () => {
 
     await service.listPeriods();
     const upgraded = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
-    expect(upgraded.schema).toBe(5);
+    expect(upgraded.schema).toBe(6);
     expect(upgraded.workloadEntries).toEqual(v2.workloadEntries);
     expect(upgraded.assessments).toEqual(v2.assessments);
     expect(upgraded.evidenceAssessments).toEqual(v2.evidenceAssessments);
@@ -545,7 +566,7 @@ describe("mock database migrations", () => {
 
     const upgraded = migrateMockDb(schema3);
 
-    expect(upgraded.schema).toBe(5);
+    expect(upgraded.schema).toBe(6);
     expect(upgraded.knowledgeArticles[0]?.coverImage).toBeNull();
   });
   it("rejects V3 data when knowledgeArticles is not an array", () => {

@@ -127,7 +127,7 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
           ? (parsed as { schema?: unknown }).schema
           : undefined;
       const migrated = migrateMockDb(parsed);
-      if (schema !== 4) {
+      if (schema !== 6) {
         try {
           deps.kv.set(MOCK_DB_KEY, JSON.stringify(migrated));
         } catch {
@@ -748,6 +748,25 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
         me.role === "admin" ? db().users : db().users.filter((user) => user.id === me.id),
       );
     },
+    async getMyEmployeeProfile() {
+      await wait();
+      const personnel = requireRole("personnel");
+      const profile = db().employeeProfiles.find((item) => item.userId === personnel.id);
+      if (!profile) throw new ServiceError("NOT_FOUND", "ไม่พบโปรไฟล์บุคลากร");
+      return copy(profile);
+    },
+    async getSubmissionOwnerProfile(submissionId) {
+      await wait();
+      requireRole("admin");
+      const data = db();
+      const submission = find(data.submissions, submissionId, "แบบประเมิน");
+      const profile = data.employeeProfiles.find((item) => item.userId === submission.userId);
+      if (!profile) throw new ServiceError("NOT_FOUND", "ไม่พบโปรไฟล์เจ้าของแบบประเมิน");
+      return copy({
+        profile,
+        assessmentProfileSnapshot: submission.assessmentProfileSnapshot ?? null,
+      });
+    },
 
     // ---- Rounds ----
     async listPeriods() {
@@ -1348,6 +1367,7 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
         periodId,
         versionId: period.versionId,
         userId,
+        assessmentProfileSnapshot: null,
         status: "draft" as const,
         submittedAt: null,
         updatedAt: iso(),
@@ -1393,13 +1413,24 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
         throw new ServiceError("VALIDATION", `ยังมี ${incomplete.length} รายการที่กรอกข้อมูลไม่ครบ`);
       }
       const from = submission.status;
+      const firstSubmission = from === "draft" && submission.submittedAt === null;
       let to;
       try {
         to = statusAfterSubmit(from);
       } catch (error) {
         throw new ServiceError("CONFLICT", error instanceof Error ? error.message : "ส่งไม่สำเร็จ");
       }
+      let firstSnapshot = submission.assessmentProfileSnapshot ?? null;
+      if (firstSubmission && !submission.assessmentProfileSnapshot) {
+        const profile = data.employeeProfiles.find((item) => item.userId === submission.userId);
+        if (!profile) throw new ServiceError("NOT_FOUND", "ไม่พบโปรไฟล์บุคลากรสำหรับบันทึกข้อมูลรอบนี้");
+        firstSnapshot = {
+          position: profile.position,
+          facultyOrUnit: profile.facultyOrUnit,
+        };
+      }
       submission.status = to;
+      submission.assessmentProfileSnapshot = firstSnapshot;
       submission.submittedAt = iso();
       submission.updatedAt = iso();
       // Entries the reviewer sent back return to the review queue; unaffected entries retain their review state.

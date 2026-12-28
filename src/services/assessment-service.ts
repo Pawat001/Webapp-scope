@@ -16,8 +16,10 @@ import type {
   AssessmentVersion,
   AssessmentRecord,
   AssessmentField,
+  AssessmentProfileSnapshot,
   Attachment,
   AuditEvent,
+  EmployeeProfile,
   EntryDecision,
   EntryScoreInput,
   EvidenceAssessment,
@@ -79,6 +81,11 @@ export interface SubmissionBundle {
   entries: WorkEntry[];
   history: ReviewEvent[];
   evidenceAssessments: EvidenceAssessment[];
+}
+
+export interface SubmissionOwnerProfile {
+  profile: EmployeeProfile;
+  assessmentProfileSnapshot: AssessmentProfileSnapshot | null;
 }
 
 export type PersonnelFieldType = Exclude<FieldType, "score">;
@@ -194,6 +201,8 @@ export interface AssessmentService {
 
   // People
   listUsers(): Promise<User[]>;
+  getMyEmployeeProfile(): Promise<EmployeeProfile>;
+  getSubmissionOwnerProfile(submissionId: Id): Promise<SubmissionOwnerProfile>;
 
   // Rounds
   listPeriods(): Promise<EvaluationPeriod[]>;

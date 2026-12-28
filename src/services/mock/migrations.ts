@@ -2,12 +2,14 @@ import { emptyScoreInput, pendingReview } from "@/domain/factories";
 import { PARTICIPATION_ROLE_FACT_ID } from "@/domain/types";
 import type {
   AssessmentNode,
+  AssessmentProfileSnapshot,
   AssessmentRecord,
   AssessmentVersion,
   AuditEvent,
   EntryDecision,
   EntryReview,
   EntryScoreInput,
+  EmployeeProfile,
   EvaluationPeriod,
   EvidenceAssessment,
   HistoricalAttachment,
@@ -56,8 +58,9 @@ export interface LegacyEntryAssessmentState {
 }
 
 export interface MockDb {
-  schema: 5;
+  schema: 6;
   users: User[];
+  employeeProfiles: EmployeeProfile[];
   periods: EvaluationPeriod[];
   versions: AssessmentVersion[];
   nodes: AssessmentNode[];
@@ -76,10 +79,15 @@ export interface MockDb {
   knowledgeAttachments: KnowledgeAttachment[];
 }
 
+type MockDbV5 = Omit<MockDb, "schema" | "employeeProfiles"> & {
+  schema: 5;
+  employeeProfiles?: EmployeeProfile[];
+};
+
 /** V3 knowledge articles predate the cover image field. */
 type KnowledgeArticleV3 = Omit<KnowledgeArticle, "coverImage">;
 
-type MockDbV3 = Omit<MockDb, "schema" | "knowledgeArticles"> & {
+type MockDbV3 = Omit<MockDb, "schema" | "knowledgeArticles" | "employeeProfiles"> & {
   schema: 3;
   knowledgeArticles: KnowledgeArticleV3[];
 };
@@ -297,10 +305,36 @@ function assessmentFromLegacy(entry: WorkEntry, submission: Submission): Assessm
 
 export function migrateMockDb(input: unknown): MockDb {
   assert(isRecord(input), "ไม่สามารถอ่านฐานข้อมูลได้: รูปแบบ root ไม่ถูกต้อง");
-  if (input["schema"] === 5) {
+  if (input["schema"] === 6) {
     const compatible = structuredClone(input);
     validateMockDb(compatible);
     return compatible;
+  }
+  if (input["schema"] === 5) {
+    const compatible = structuredClone(input) as MockDbV5;
+    assertArray(compatible.users, "users");
+    assertArray(compatible.submissions, "submissions");
+    const existingProfiles = compatible.employeeProfiles ?? [];
+    assertArray(existingProfiles, "employeeProfiles");
+    existingProfiles.forEach((profile, index) => {
+      assert(isRecord(profile), `ฐานข้อมูลไม่ถูกต้อง: employeeProfiles[${index}]`);
+      assertString(profile["userId"], `employeeProfiles[${index}].userId`);
+    });
+    const existingProfileUsers = new Set(existingProfiles.map((profile) => profile.userId));
+    const missingProfiles = buildSampleEmployeeProfiles(compatible.users).filter(
+      (profile) => !existingProfileUsers.has(profile.userId),
+    );
+    const upgraded = {
+      ...compatible,
+      schema: 6 as const,
+      employeeProfiles: [...existingProfiles, ...missingProfiles],
+      submissions: compatible.submissions.map((submission) => ({
+        ...submission,
+        assessmentProfileSnapshot: submission.assessmentProfileSnapshot ?? null,
+      })),
+    };
+    validateMockDb(upgraded);
+    return upgraded;
   }
   if (input["schema"] === 4) {
     const compatible = structuredClone(input) as Record<string, unknown>;
@@ -311,8 +345,7 @@ export function migrateMockDb(input: unknown): MockDb {
       return { ...existing, publishedAt: null, publishedBy: null };
     });
     compatible["schema"] = 5;
-    validateMockDb(compatible);
-    return compatible as unknown as MockDb;
+    return migrateMockDb(compatible);
   }
   if (input["schema"] === 3) {
     const compatible = structuredClone(input) as Record<string, unknown>;
@@ -421,6 +454,25 @@ export function migrateMockDb(input: unknown): MockDb {
   return migrateMockDb(migrated);
 }
 
+function buildSampleEmployeeProfiles(users: User[]): EmployeeProfile[] {
+  return users
+    .filter((user) => user.role === "personnel")
+    .map((user, index) => {
+      const sampleId = String(index + 1).padStart(2, "0");
+      return {
+        userId: user.id,
+        employeeId: `EMP-SAMPLE-${sampleId}`,
+        fullName: `บุคลากรตัวอย่าง ${sampleId}`,
+        position: "อาจารย์ (ข้อมูลจำลอง)",
+        facultyOrUnit: `หน่วยงานตัวอย่าง ${sampleId}`,
+        employmentType: "สายวิชาการ (ข้อมูลจำลอง)",
+        startDate: "2020-01-01",
+        employmentStatus: "ปฏิบัติงาน (ข้อมูลจำลอง)",
+        email: `employee-${sampleId}@example.test`,
+      };
+    });
+}
+
 function assertIds(items: Array<{ id: string }>, field: string): void {
   const ids = new Set<string>();
   for (const item of items) {
@@ -466,9 +518,10 @@ function assertRichTextDocument(value: unknown, field: string): void {
 }
 
 export function validateMockDb(value: unknown): asserts value is MockDb {
-  assert(isRecord(value) && value["schema"] === 5, "ฐานข้อมูล V5 ไม่ถูกต้อง");
+  assert(isRecord(value) && value["schema"] === 6, "ฐานข้อมูล V6 ไม่ถูกต้อง");
   for (const field of [
     "users",
+    "employeeProfiles",
     "periods",
     "versions",
     "nodes",
@@ -515,6 +568,10 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
     );
   });
   assertIds(db.users, "users");
+  assertIds(
+    db.employeeProfiles.map((profile) => ({ id: profile.employeeId })),
+    "employeeProfiles",
+  );
   assertIds(db.periods, "periods");
   assertIds(db.versions, "versions");
   assertIds(db.nodes, "nodes");
@@ -531,6 +588,42 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
   assertIds(db.knowledgeAttachments, "knowledgeAttachments");
 
   const submissions = new Map(db.submissions.map((item) => [item.id, item]));
+  const usersById = new Map(db.users.map((user) => [user.id, user]));
+  const profileUserIds = new Set<Id>();
+  for (const profile of db.employeeProfiles) {
+    assert(isRecord(profile), `ฐานข้อมูลไม่ถูกต้อง: employeeProfiles`);
+    const user = usersById.get(profile.userId);
+    assert(user?.role === "personnel", `employee profile ไม่ถูกต้อง: ${profile.userId}`);
+    assert(
+      profile.employeeId !== profile.userId,
+      `employee ID ต้องแยกจาก user ID: ${profile.userId}`,
+    );
+    assert(!profileUserIds.has(profile.userId), `พบ employee profile ซ้ำ: ${profile.userId}`);
+    profileUserIds.add(profile.userId);
+    for (const field of [
+      "employeeId",
+      "fullName",
+      "position",
+      "facultyOrUnit",
+      "employmentType",
+      "startDate",
+      "employmentStatus",
+      "email",
+    ] as const) {
+      assertString(profile[field], `employeeProfiles.${field}`);
+    }
+  }
+  for (const submission of db.submissions) {
+    const snapshot = submission.assessmentProfileSnapshot;
+    assert(
+      "assessmentProfileSnapshot" in submission &&
+        (snapshot === null ||
+          (isRecord(snapshot) &&
+            typeof snapshot["position"] === "string" &&
+            typeof snapshot["facultyOrUnit"] === "string")),
+      `assessment profile snapshot ไม่ถูกต้อง: ${submission.id}`,
+    );
+  }
   const nodes = new Map(db.nodes.map((item) => [item.id, item]));
   const allWorkloadEntries = [...db.workloadEntries, ...db.archivedWorkloadEntries];
   const workloadEntryIds = new Set<Id>();
@@ -906,8 +999,9 @@ export function persistMockDb(
   }
 
   const persisted: MockDb = {
-    schema: 5,
+    schema: 6,
     users: structuredClone(runtime.users),
+    employeeProfiles: structuredClone(runtime.employeeProfiles),
     periods: structuredClone(runtime.periods),
     versions: structuredClone(runtime.versions),
     nodes: structuredClone(runtime.nodes),

@@ -21,6 +21,11 @@ describe("App routing", () => {
     expect(matches.at(-1)?.routeId).not.toBe(rootRouteId);
   });
 
+  it("registers the Personnel profile route", () => {
+    const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
+    expect(router.matchRoutes("/my-profile").at(-1)?.routeId).toBe("/my-profile");
+  });
+
   it("registers the Knowledge Center landing page and article details", () => {
     const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
     expect(router.matchRoutes("/knowledge").at(-1)?.routeId).toBe("/knowledge/");

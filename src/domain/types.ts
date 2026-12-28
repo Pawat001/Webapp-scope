@@ -15,6 +15,23 @@ export interface User {
   position: string;
 }
 
+export interface EmployeeProfile {
+  userId: Id;
+  employeeId: string;
+  fullName: string;
+  position: string;
+  facultyOrUnit: string;
+  employmentType: string;
+  startDate: string;
+  employmentStatus: string;
+  email: string;
+}
+
+export interface AssessmentProfileSnapshot {
+  position: string;
+  facultyOrUnit: string;
+}
+
 export type PeriodStatus = "upcoming" | "open" | "closed";
 
 export interface EvaluationPeriod {
@@ -273,6 +290,7 @@ export interface Submission {
   periodId: Id;
   versionId: Id;
   userId: Id;
+  assessmentProfileSnapshot?: AssessmentProfileSnapshot | null;
   status: SubmissionStatus;
   submittedAt: string | null;
   updatedAt: string;
