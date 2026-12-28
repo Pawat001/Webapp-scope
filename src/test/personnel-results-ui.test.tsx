@@ -79,7 +79,13 @@ describe("Personnel published results UI", () => {
     await getAuthService().signOut();
     await setup();
     expect(await screen.findByText("คะแนนรวมที่อนุมัติ")).toBeInTheDocument();
+    expect(screen.getByText("21 / —")).toBeInTheDocument();
+    expect(
+      screen.getByText("ไม่สามารถระบุคะแนนเต็มได้ เนื่องจากบางเกณฑ์ไม่มีเพดานคะแนนรวมที่กำหนดไว้"),
+    ).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "คะแนนรายรายการ" })).toBeInTheDocument();
+    expect(screen.getByText("6 / 12")).toBeInTheDocument();
+    expect(screen.getByText("15 / 15")).toBeInTheDocument();
     expect(screen.queryByText(/คะแนนตั้งต้น|ความเห็น|หลักฐาน/)).not.toBeInTheDocument();
   });
 });

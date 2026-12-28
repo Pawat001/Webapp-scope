@@ -101,13 +101,21 @@ export function PersonnelResultsPage() {
               เผยแพร่เมื่อ {formatDate(result.data.period.publishedAt)}
             </p>
           </div>
-          <StatCard label="คะแนนรวมที่อนุมัติ" value={formatScore(result.data.totalScore)} />
+          <StatCard
+            label="คะแนนรวมที่อนุมัติ"
+            value={`${formatScore(result.data.totalScore)} / ${result.data.totalMaxScore === null ? "—" : formatScore(result.data.totalMaxScore)}`}
+            hint={
+              result.data.totalMaxScore === null
+                ? "ไม่สามารถระบุคะแนนเต็มได้ เนื่องจากบางเกณฑ์ไม่มีเพดานคะแนนรวมที่กำหนดไว้"
+                : undefined
+            }
+          />
           <section className="surface overflow-hidden" aria-label="คะแนนรายรายการ">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>เกณฑ์ / รายการ</TableHead>
-                  <TableHead className="text-right">คะแนนที่อนุมัติ</TableHead>
+                  <TableHead className="text-right">คะแนนที่อนุมัติ / คะแนนสูงสุด</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -115,7 +123,8 @@ export function PersonnelResultsPage() {
                   <TableRow key={item.entryId}>
                     <TableCell>{item.criterionTitle}</TableCell>
                     <TableCell className="text-right font-medium">
-                      {formatScore(item.score)}
+                      {formatScore(item.score)} /{" "}
+                      {item.maxScore === null ? "—" : formatScore(item.maxScore)}
                     </TableCell>
                   </TableRow>
                 ))}

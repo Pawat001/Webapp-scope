@@ -119,8 +119,17 @@ describe("Personnel result revocation across tabs", () => {
     queryClient.setQueryData(keys.personnelResult("per_2570_1"), {
       period: { id: "per_2570_1", name: "รอบอื่น", publishedAt: "2027-01-02T03:04:05.000Z" },
       submissionId: "other-submission",
-      items: [{ entryId: "other-entry", nodeId: "other-node", criterionTitle: "อื่น", score: 42 }],
+      items: [
+        {
+          entryId: "other-entry",
+          nodeId: "other-node",
+          criterionTitle: "อื่น",
+          score: 42,
+          maxScore: null,
+        },
+      ],
       totalScore: 42,
+      totalMaxScore: null,
     });
 
     const adminTabService = createAdminTabService();

@@ -126,8 +126,15 @@ export interface PersonnelWorkloadView {
 export interface PersonnelPublishedResult {
   period: Pick<EvaluationPeriod, "id" | "name" | "publishedAt">;
   submissionId: Id;
-  items: Array<{ entryId: Id; nodeId: Id; criterionTitle: string; score: number }>;
+  items: Array<{
+    entryId: Id;
+    nodeId: Id;
+    criterionTitle: string;
+    score: number;
+    maxScore: number | null;
+  }>;
   totalScore: number;
+  totalMaxScore: number | null;
 }
 
 /** Full review read model for Admin-facing screens. */

@@ -8,6 +8,7 @@ import {
   computeEntryScore,
   computeTotals,
   grandTotal,
+  maxEntryScore,
   validateApprovedScore,
 } from "@/domain/scoring";
 import {
@@ -95,6 +96,66 @@ export interface MockServiceDeps {
 }
 
 const serviceResetters = new WeakMap<AssessmentService, () => Promise<void>>();
+
+function maximumEntryScore(node: AssessmentNode): number | null {
+  if (!node.acceptsEntries || node.scoring.mode === "none") return 0;
+  const baseMaximum = maxEntryScore({ ...node.scoring, multiplierFieldId: null });
+  if (baseMaximum === null || !Number.isFinite(baseMaximum)) return null;
+
+  let maximum = Math.max(0, baseMaximum);
+  if (node.scoring.multiplierFieldId) {
+    const field = node.fields.find((item) => item.id === node.scoring.multiplierFieldId);
+    if (!field || field.type !== "number") return null;
+    if (field.max === null) {
+      maximum = maximum > 0 ? Number.POSITIVE_INFINITY : 0;
+    } else {
+      if (!Number.isFinite(field.max)) return null;
+      maximum *= Math.max(0, field.max);
+    }
+  }
+
+  if (node.scoring.cap !== null) {
+    if (!Number.isFinite(node.scoring.cap) || node.scoring.cap < 0) return null;
+    maximum = Math.min(maximum, node.scoring.cap);
+  }
+  return maximum;
+}
+
+function maximumConfiguredScore(nodes: AssessmentNode[]): number | null {
+  const children = new Map<Id | null, AssessmentNode[]>();
+  for (const node of nodes) {
+    const siblings = children.get(node.parentId) ?? [];
+    siblings.push(node);
+    children.set(node.parentId, siblings);
+  }
+
+  const visit = (node: AssessmentNode): number | null => {
+    const perEntryMaximum = maximumEntryScore(node);
+    if (perEntryMaximum === null) return null;
+    let total =
+      node.acceptsEntries && node.allowMultipleEntries && perEntryMaximum > 0
+        ? Number.POSITIVE_INFINITY
+        : perEntryMaximum;
+    for (const child of children.get(node.id) ?? []) {
+      const childMaximum = visit(child);
+      if (childMaximum === null) return null;
+      total += childMaximum;
+    }
+    if (node.scoring.cap !== null) {
+      if (!Number.isFinite(node.scoring.cap) || node.scoring.cap < 0) return null;
+      total = Math.min(total, node.scoring.cap);
+    }
+    return total;
+  };
+
+  let total = 0;
+  for (const root of children.get(null) ?? []) {
+    const rootMaximum = visit(root);
+    if (rootMaximum === null) return null;
+    total += rootMaximum;
+  }
+  return Number.isFinite(total) ? Math.round(total * 100) / 100 : null;
+}
 
 /** Admin-only reset helper for prototype storage; never exposed on AssessmentService. */
 export async function resetMockService(service: AssessmentService): Promise<void> {
@@ -1312,8 +1373,16 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
           nodeId: entry.nodeId,
           criterionTitle: nodeById.get(entry.nodeId)?.title ?? "",
           score: entryScore(entry, "approved"),
+          maxScore: (() => {
+            const node = nodeById.get(entry.nodeId);
+            const maximum = node ? maximumEntryScore(node) : null;
+            return maximum !== null && Number.isFinite(maximum)
+              ? Math.round(maximum * 100) / 100
+              : null;
+          })(),
         })),
         totalScore: grandTotal(nodes, totals),
+        totalMaxScore: maximumConfiguredScore(nodes),
       });
     },
     async getAdminAssessmentView(id): Promise<AdminAssessmentView> {
