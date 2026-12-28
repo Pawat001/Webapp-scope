@@ -58,11 +58,13 @@ const NAV: NavItem[] = [
 
 function Brand() {
   return (
-    <div className="flex items-center gap-3 px-5 py-5">
-      <img src="/Rmutp.png" alt="" className="size-9 shrink-0" />
+    <div className="flex items-center gap-3 border-b border-sidebar-border px-5 py-4">
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-md border border-primary/10 bg-white p-1.5">
+        <img src="/Rmutp.png" alt="" className="size-full object-contain" />
+      </span>
       <div className="min-w-0 leading-tight">
-        <p className="truncate text-sm font-semibold">ระบบประเมินภาระงาน</p>
-        <p className="truncate text-xs text-muted-foreground">บุคลากรสายวิชาการ</p>
+        <p className="truncate text-[15px] font-semibold tracking-tight">ระบบประเมินภาระงาน</p>
+        <p className="mt-1 truncate text-xs text-muted-foreground">บุคลากรสายวิชาการ</p>
       </div>
     </div>
   );
@@ -73,7 +75,7 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   if (!user) return null;
   return (
-    <nav aria-label="เมนูหลัก" className="flex flex-col gap-1 px-3">
+    <nav aria-label="เมนูหลัก" className="flex flex-col gap-1.5 px-3 py-4">
       {NAV.filter((item) => item.roles.includes(user.role)).map((item) => {
         const active = item.to === "/" ? pathname === "/" : pathname.startsWith(item.to);
         return (
@@ -83,9 +85,9 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
             {...(onNavigate ? { onClick: onNavigate } : {})}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "flex items-center gap-3 rounded-md px-3 py-2.5 text-sm font-medium transition-colors",
+              "flex min-h-11 items-center gap-3 rounded-md border-l-2 border-transparent px-3 py-2.5 text-sm font-medium transition-colors",
               active
-                ? "bg-primary-soft text-accent-foreground"
+                ? "border-primary bg-primary-soft font-semibold text-accent-foreground"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground",
             )}
           >
@@ -105,7 +107,11 @@ function UserMenu() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" className="h-auto gap-2.5 px-2 py-1.5" aria-label="บัญชีผู้ใช้">
+        <Button
+          variant="ghost"
+          className="h-11 gap-2.5 rounded-md px-2 py-1.5 hover:bg-primary-soft/70"
+          aria-label="บัญชีผู้ใช้"
+        >
           <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
             {initials(user.name)}
           </span>
@@ -165,14 +171,14 @@ function ShellSkeleton() {
 function Frame({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   return (
-    <div className="min-h-screen lg:grid lg:grid-cols-[16.5rem_minmax(0,1fr)]">
+    <div className="min-h-screen lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:text-primary-foreground"
       >
         ข้ามไปยังเนื้อหา
       </a>
-      <aside className="sticky top-0 hidden h-screen flex-col border-r bg-sidebar lg:flex">
+      <aside className="sticky top-0 hidden h-screen flex-col border-r border-sidebar-border bg-sidebar lg:flex">
         <Brand />
         <Navigation />
         {IS_PROTOTYPE_DATA && (
@@ -182,14 +188,14 @@ function Frame({ children }: { children: ReactNode }) {
         )}
       </aside>
       <div className="flex min-w-0 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-card/95 px-3 backdrop-blur-sm sm:px-6">
+        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-border bg-card/95 px-4 sm:px-7">
           <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
             <SheetTrigger asChild>
               <Button variant="ghost" size="icon" className="lg:hidden" aria-label="เปิดเมนู">
                 <Menu className="size-5" />
               </Button>
             </SheetTrigger>
-            <SheetContent side="left" className="w-72 p-0">
+            <SheetContent side="left" className="w-80 max-w-[85vw] p-0">
               <SheetTitle className="sr-only">เมนูหลัก</SheetTitle>
               <Brand />
               <Navigation onNavigate={() => setMenuOpen(false)} />
@@ -202,7 +208,7 @@ function Frame({ children }: { children: ReactNode }) {
         </header>
         <main
           id="main"
-          className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
+          className="mx-auto w-full max-w-[1480px] flex-1 px-4 py-7 sm:px-7 lg:px-9 lg:py-9"
         >
           {children}
         </main>

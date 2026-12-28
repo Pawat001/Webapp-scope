@@ -34,6 +34,10 @@ export function KnowledgeAttachments({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [failedFiles, setFailedFiles] = useState<Array<{ file: File; error: string }>>([]);
+  const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number } | null>(
+    null,
+  );
   const [preview, setPreview] = useState<{ attachment: KnowledgeAttachment; url: string } | null>(
     null,
   );
@@ -70,27 +74,30 @@ export function KnowledgeAttachments({
   };
 
   const upload = async (files: File[]) => {
-    if (files.length === 0) return;
+    if (files.length === 0 || busy) return;
     setBusy(true);
+    setUploadProgress({ completed: 0, total: files.length });
     let completed = 0;
-    const errors: string[] = [];
-    try {
-      for (const file of files) {
-        try {
-          await getService().addKnowledgeAttachment(articleId, file);
-          completed += 1;
-        } catch (error) {
-          errors.push(`${file.name}: ${errorMessage(error)}`);
-        }
+    const errors: Array<{ file: File; message: string }> = [];
+    for (const [index, file] of files.entries()) {
+      try {
+        await getService().addKnowledgeAttachment(articleId, file);
+        completed += 1;
+      } catch (error) {
+        errors.push({ file, message: errorMessage(error) });
       }
-      if (completed > 0) {
-        toast.success(`เพิ่มไฟล์แนบแล้ว ${completed} ไฟล์`);
-        onChanged?.();
-      }
-      for (const message of errors) toast.error(message);
-    } finally {
-      setBusy(false);
+      setUploadProgress({ completed: index + 1, total: files.length });
     }
+    setFailedFiles((current) => [
+      ...current.filter(({ file }) => !files.includes(file)),
+      ...errors.map(({ file, message }) => ({ file, error: message })),
+    ]);
+    if (completed > 0) {
+      toast.success(`เพิ่มไฟล์แนบแล้ว ${completed} ไฟล์`);
+      onChanged?.();
+    }
+    for (const { file, message } of errors) toast.error(`${file.name}: ${message}`);
+    setBusy(false);
   };
 
   const remove = (attachment: KnowledgeAttachment) => {
@@ -137,9 +144,59 @@ export function KnowledgeAttachments({
             onClick={() => inputRef.current?.click()}
           >
             <Upload />
-            {busy ? "กำลังอัปโหลด…" : "เพิ่มไฟล์แนบ"}
+            {busy
+              ? `กำลังอัปโหลด ${uploadProgress?.completed ?? 0}/${uploadProgress?.total ?? 0}`
+              : "เพิ่มไฟล์แนบ"}
           </Button>
           <span className="text-xs text-muted-foreground">เลือกไฟล์ได้หลายรายการ</span>
+        </div>
+      )}
+      {uploadProgress && (
+        <div
+          className="space-y-1.5"
+          role="progressbar"
+          aria-label="ความคืบหน้าการอัปโหลดไฟล์แนบ"
+          aria-valuemin={0}
+          aria-valuemax={uploadProgress.total}
+          aria-valuenow={uploadProgress.completed}
+        >
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>{busy ? "กำลังดำเนินการอัปโหลด" : "ดำเนินการอัปโหลดแล้ว"}</span>
+            <span>
+              {uploadProgress.completed}/{uploadProgress.total}
+            </span>
+          </div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+            <div
+              className="h-full bg-primary transition-[width]"
+              style={{
+                width: `${(uploadProgress.completed / uploadProgress.total) * 100}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+      {failedFiles.length > 0 && (
+        <div className="space-y-2 rounded-md border border-destructive/25 bg-danger-soft p-3">
+          <p role="alert" className="text-sm font-medium text-destructive">
+            อัปโหลดไม่สำเร็จ {failedFiles.length} ไฟล์ สามารถลองใหม่ได้
+          </p>
+          <ul className="space-y-1 text-xs text-muted-foreground">
+            {failedFiles.map(({ file, error }, index) => (
+              <li key={`${file.name}-${file.lastModified}-${index}`}>
+                {file.name}: {error}
+              </li>
+            ))}
+          </ul>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void upload(failedFiles.map(({ file }) => file))}
+          >
+            <Upload /> ลองอัปโหลดอีกครั้ง
+          </Button>
         </div>
       )}
       {attachments.length === 0 ? (

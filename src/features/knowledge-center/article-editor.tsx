@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ImagePlus, Trash2, X } from "lucide-react";
+import { FileText, ImagePlus, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/common/confirm-dialog";
@@ -30,6 +30,7 @@ import type {
   KnowledgeCategory,
   KnowledgeRichTextDocument,
 } from "@/domain/knowledge";
+import { formatBytes } from "@/domain/format";
 import { knowledgeCoverFileError } from "@/domain/knowledge";
 import { errorMessage } from "@/app/queries";
 import { getService } from "@/services";
@@ -58,6 +59,7 @@ export function KnowledgeArticleEditor({
   onSaved: () => void;
 }) {
   const queryClient = useQueryClient();
+  const [savedArticle, setSavedArticle] = useState(article);
   const [title, setTitle] = useState(article?.title ?? "");
   const [type, setType] = useState<KnowledgeArticleType>(article?.type ?? "news");
   const [categoryId, setCategoryId] = useState(article?.categoryId ?? categories[0]?.id ?? "");
@@ -66,10 +68,18 @@ export function KnowledgeArticleEditor({
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<
+    Array<{ file: File; error: string | null }>
+  >([]);
+  const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number } | null>(
+    null,
+  );
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
+  const activeArticle = savedArticle;
   const attachmentQuery = useQuery({
-    queryKey: knowledgeKeys.attachments(article?.id ?? "new"),
-    queryFn: () => getService().listKnowledgeAttachments(article?.id ?? ""),
-    enabled: Boolean(article),
+    queryKey: knowledgeKeys.attachments(activeArticle?.id ?? "new"),
+    queryFn: () => getService().listKnowledgeAttachments(activeArticle?.id ?? ""),
+    enabled: Boolean(activeArticle),
     retry: false,
   });
 
@@ -79,9 +89,9 @@ export function KnowledgeArticleEditor({
   const [removeExistingCover, setRemoveExistingCover] = useState(false);
   const [coverError, setCoverError] = useState<string | null>(null);
   const existingCoverQuery = useQuery({
-    queryKey: knowledgeKeys.cover(article?.id ?? "new"),
-    queryFn: () => getService().getArticleCover(article?.id ?? ""),
-    enabled: Boolean(article?.coverImage),
+    queryKey: knowledgeKeys.cover(activeArticle?.id ?? "new"),
+    queryFn: () => getService().getArticleCover(activeArticle?.id ?? ""),
+    enabled: Boolean(activeArticle?.coverImage),
     retry: false,
   });
   const [existingCoverUrl, setExistingCoverUrl] = useState<string | null>(null);
@@ -107,7 +117,8 @@ export function KnowledgeArticleEditor({
     return () => URL.revokeObjectURL(url);
   }, [existingCoverQuery.data]);
 
-  const showExistingCover = !coverFile && !removeExistingCover && Boolean(article?.coverImage);
+  const showExistingCover =
+    !coverFile && !removeExistingCover && Boolean(activeArticle?.coverImage);
   const coverPreviewSrc = coverFile ? coverObjectUrl : showExistingCover ? existingCoverUrl : null;
   const hasCover = Boolean(coverFile) || showExistingCover;
 
@@ -139,6 +150,35 @@ export function KnowledgeArticleEditor({
   };
   const invalid = Object.values(errors).some(Boolean);
 
+  const selectAttachments = (files: File[]) => {
+    if (files.length === 0) return;
+    setPendingAttachments((current) => [
+      ...current,
+      ...files.map((file) => ({ file, error: null })),
+    ]);
+  };
+
+  const uploadPendingAttachments = async (articleId: string) => {
+    const queued = pendingAttachments;
+    const failed: Array<{ file: File; error: string }> = [];
+    let completed = 0;
+    setUploadProgress({ completed: 0, total: queued.length });
+
+    for (const item of queued) {
+      try {
+        await getService().addKnowledgeAttachment(articleId, item.file);
+        completed += 1;
+      } catch (error) {
+        failed.push({ file: item.file, error: errorMessage(error) });
+      }
+      setUploadProgress({ completed, total: queued.length });
+    }
+
+    setPendingAttachments(failed);
+    await queryClient.invalidateQueries({ queryKey: knowledgeKeys.attachments(articleId) });
+    return { completed, failed };
+  };
+
   const save = async (publish: boolean) => {
     setTouched(true);
     if (invalid) return;
@@ -151,9 +191,10 @@ export function KnowledgeArticleEditor({
         richTextContent,
         isFeatured,
       };
-      const saved = article
-        ? await getService().updateArticle(article.id, input)
+      const saved = activeArticle
+        ? await getService().updateArticle(activeArticle.id, input)
         : await getService().createArticle(input);
+      setSavedArticle(saved);
       let coverWarning: string | null = null;
       if (coverFile) {
         try {
@@ -161,22 +202,46 @@ export function KnowledgeArticleEditor({
         } catch (error) {
           coverWarning = errorMessage(error);
         }
-      } else if (article && removeExistingCover && article.coverImage) {
+      } else if (activeArticle && removeExistingCover && activeArticle.coverImage) {
         try {
           await getService().removeArticleCover(saved.id);
         } catch (error) {
           coverWarning = errorMessage(error);
         }
       }
+      if (pendingAttachments.length > 0) {
+        const result = await uploadPendingAttachments(saved.id);
+        if (result.failed.length > 0) {
+          toast.success("บันทึกบทความเป็นร่างแล้ว");
+          for (const item of result.failed) {
+            toast.error(`${item.file.name}: ${item.error}`);
+          }
+          if (coverWarning) {
+            toast.error(`บันทึกบทความแล้ว แต่จัดการภาพปกไม่สำเร็จ: ${coverWarning}`);
+          }
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: knowledgeKeys.articles }),
+            queryClient.invalidateQueries({ queryKey: knowledgeKeys.article(saved.id) }),
+            queryClient.invalidateQueries({ queryKey: knowledgeKeys.cover(saved.id) }),
+          ]);
+          onSaved();
+          return;
+        }
+      }
       if (publish) await getService().publishArticle(saved.id);
       toast.success(
-        publish ? "บันทึกและเผยแพร่บทความแล้ว" : article ? "บันทึกบทความแล้ว" : "บันทึกบทความเป็นร่างแล้ว",
+        publish
+          ? "บันทึกและเผยแพร่บทความแล้ว"
+          : activeArticle
+            ? "บันทึกบทความแล้ว"
+            : "บันทึกบทความเป็นร่างแล้ว",
       );
       if (coverWarning) toast.error(`บันทึกบทความแล้ว แต่จัดการภาพปกไม่สำเร็จ: ${coverWarning}`);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: knowledgeKeys.articles }),
         queryClient.invalidateQueries({ queryKey: knowledgeKeys.article(saved.id) }),
         queryClient.invalidateQueries({ queryKey: knowledgeKeys.cover(saved.id) }),
+        queryClient.invalidateQueries({ queryKey: knowledgeKeys.attachments(saved.id) }),
       ]);
       onSaved();
       onClose();
@@ -187,18 +252,33 @@ export function KnowledgeArticleEditor({
     }
   };
 
+  const retryPendingAttachments = async () => {
+    if (!activeArticle || pendingAttachments.length === 0 || busy) return;
+    setBusy(true);
+    try {
+      const result = await uploadPendingAttachments(activeArticle.id);
+      if (result.completed > 0) toast.success(`เพิ่มไฟล์แนบแล้ว ${result.completed} ไฟล์`);
+      for (const item of result.failed) toast.error(`${item.file.name}: ${item.error}`);
+      if (result.failed.length === 0) onSaved();
+    } catch (error) {
+      toast.error(`อัปโหลดไฟล์แนบไม่สำเร็จ: ${errorMessage(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const requestArchive = () => {
-    if (!article) return;
+    if (!activeArticle) return;
     setConfirm({
       title: "เก็บบทความเข้าคลัง?",
-      description: `“${article.title}” จะไม่แสดงแก่บุคลากรอีก ไฟล์แนบและข้อมูลบทความจะยังคงอยู่`,
+      description: `“${activeArticle.title}” จะไม่แสดงแก่บุคลากรอีก ไฟล์แนบและข้อมูลบทความจะยังคงอยู่`,
       confirmLabel: "เก็บเข้าคลัง",
       destructive: true,
       onConfirm: () => {
         setConfirm(null);
         setBusy(true);
         void getService()
-          .archiveArticle(article.id)
+          .archiveArticle(activeArticle.id)
           .then(async () => {
             toast.success("เก็บบทความเข้าคลังแล้ว");
             await queryClient.invalidateQueries({ queryKey: ["knowledge"] });
@@ -224,19 +304,19 @@ export function KnowledgeArticleEditor({
             className="space-y-5"
           >
             <DialogHeader>
-              <DialogTitle>{article ? "แก้ไขบทความ" : "สร้างบทความ"}</DialogTitle>
+              <DialogTitle>{activeArticle ? "แก้ไขบทความ" : "สร้างบทความ"}</DialogTitle>
               <DialogDescription>
                 จัดเก็บเนื้อหาเป็น Rich Text JSON เพื่อให้แก้ไขต่อได้ และเผยแพร่เมื่อพร้อม
               </DialogDescription>
             </DialogHeader>
 
-            {article && (
+            {activeArticle && (
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span className="text-muted-foreground">สถานะปัจจุบัน</span>
-                <ToneBadge tone={article.status === "published" ? "success" : "neutral"}>
-                  {article.status === "published" ? "เผยแพร่แล้ว" : "ฉบับร่าง"}
+                <ToneBadge tone={activeArticle.status === "published" ? "success" : "neutral"}>
+                  {activeArticle.status === "published" ? "เผยแพร่แล้ว" : "ฉบับร่าง"}
                 </ToneBadge>
-                {article.archivedAt && <ToneBadge tone="info">เก็บเข้าคลังแล้ว</ToneBadge>}
+                {activeArticle.archivedAt && <ToneBadge tone="info">เก็บเข้าคลังแล้ว</ToneBadge>}
               </div>
             )}
 
@@ -373,7 +453,7 @@ export function KnowledgeArticleEditor({
             <FormField label="เนื้อหา" required>
               {() => (
                 <RichTextEditor
-                  key={article?.id ?? "new-article"}
+                  key={activeArticle?.id ?? "new-article"}
                   initialValue={richTextContent}
                   onChange={setRichTextContent}
                 />
@@ -383,34 +463,138 @@ export function KnowledgeArticleEditor({
             <section className="space-y-3 rounded-lg border p-4" aria-label="ไฟล์แนบบทความ">
               <div>
                 <h3 className="text-sm font-semibold">ไฟล์แนบ</h3>
-                {!article && (
+                {!activeArticle && (
                   <p className="text-xs text-muted-foreground">
-                    บันทึกบทความก่อน แล้วจึงเพิ่มไฟล์แนบจากหน้ารายละเอียดบทความได้
+                    เลือกไฟล์ไว้ก่อนได้ ระบบจะบันทึกบทความเป็นร่างและแนบไฟล์ให้อัตโนมัติ
                   </p>
                 )}
               </div>
-              {article ? (
+              {activeArticle ? (
                 attachmentQuery.error ? (
                   <p role="alert" className="text-sm text-destructive">
                     {errorMessage(attachmentQuery.error)}
                   </p>
                 ) : (
                   <KnowledgeAttachments
-                    articleId={article.id}
+                    articleId={activeArticle.id}
                     attachments={attachmentQuery.data ?? []}
                     canManage
                     onChanged={() =>
                       void queryClient.invalidateQueries({
-                        queryKey: knowledgeKeys.attachments(article.id),
+                        queryKey: knowledgeKeys.attachments(activeArticle.id),
                       })
                     }
                   />
                 )
               ) : null}
+              {!activeArticle && (
+                <Input
+                  ref={attachmentInputRef}
+                  type="file"
+                  multiple
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-hidden
+                  onChange={(event) => {
+                    const files = Array.from(event.target.files ?? []);
+                    event.target.value = "";
+                    selectAttachments(files);
+                  }}
+                />
+              )}
+              {!activeArticle && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => attachmentInputRef.current?.click()}
+                >
+                  <Upload /> เลือกไฟล์แนบ
+                </Button>
+              )}
+              {pendingAttachments.length > 0 && (
+                <div className="space-y-2">
+                  {uploadProgress && (
+                    <div
+                      className="space-y-1.5"
+                      role="progressbar"
+                      aria-label="ความคืบหน้าการอัปโหลดไฟล์แนบ"
+                      aria-valuemin={0}
+                      aria-valuemax={uploadProgress.total}
+                      aria-valuenow={uploadProgress.completed}
+                    >
+                      <div className="flex justify-between text-xs text-muted-foreground">
+                        <span>{busy ? "กำลังอัปโหลดไฟล์แนบ" : "อัปโหลดไฟล์สำเร็จ"}</span>
+                        <span>
+                          {uploadProgress.completed}/{uploadProgress.total}
+                        </span>
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full bg-primary transition-[width]"
+                          style={{
+                            width: `${(uploadProgress.completed / uploadProgress.total) * 100}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <ul className="divide-y rounded-md border">
+                    {pendingAttachments.map((item, index) => (
+                      <li
+                        key={`${item.file.name}-${item.file.lastModified}-${index}`}
+                        className="flex flex-wrap items-center gap-3 px-3 py-2.5"
+                      >
+                        <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium">{item.file.name}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {formatBytes(item.file.size)}
+                          </p>
+                          {item.error && (
+                            <p role="alert" className="text-xs text-destructive">
+                              {item.error}
+                            </p>
+                          )}
+                        </div>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          aria-label={`นำไฟล์ ${item.file.name} ออกจากรายการ`}
+                          disabled={busy}
+                          onClick={() =>
+                            setPendingAttachments((current) =>
+                              current.filter((_, currentIndex) => currentIndex !== index),
+                            )
+                          }
+                        >
+                          <X />
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                  {activeArticle && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void retryPendingAttachments()}
+                    >
+                      <Upload />
+                      {busy
+                        ? `กำลังอัปโหลด ${uploadProgress?.completed ?? 0}/${uploadProgress?.total ?? 0}`
+                        : "ลองอัปโหลดไฟล์ที่ค้างอีกครั้ง"}
+                    </Button>
+                  )}
+                </div>
+              )}
             </section>
 
             <DialogFooter className="flex-col gap-2 sm:flex-row">
-              {article && article.archivedAt === null && (
+              {activeArticle && activeArticle.archivedAt === null && (
                 <Button
                   type="button"
                   variant="destructive"
@@ -425,17 +609,19 @@ export function KnowledgeArticleEditor({
                 ยกเลิก
               </Button>
               <Button type="submit" disabled={busy || categories.length === 0}>
-                {article ? "บันทึกการแก้ไข" : "บันทึกเป็นร่าง"}
+                {activeArticle ? "บันทึกการแก้ไข" : "บันทึกเป็นร่าง"}
               </Button>
-              {article && article.status === "draft" && article.archivedAt === null && (
-                <Button
-                  type="button"
-                  disabled={busy || categories.length === 0}
-                  onClick={() => void save(true)}
-                >
-                  บันทึกและเผยแพร่
-                </Button>
-              )}
+              {activeArticle &&
+                activeArticle.status === "draft" &&
+                activeArticle.archivedAt === null && (
+                  <Button
+                    type="button"
+                    disabled={busy || categories.length === 0}
+                    onClick={() => void save(true)}
+                  >
+                    บันทึกและเผยแพร่
+                  </Button>
+                )}
             </DialogFooter>
           </form>
         </DialogContent>

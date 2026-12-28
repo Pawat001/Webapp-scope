@@ -109,6 +109,19 @@ async function seedCategoryAndArticle(
   return { category, article };
 }
 
+function knowledgeAttachment(articleId: string, file: File, id = file.name): KnowledgeAttachment {
+  return {
+    id,
+    articleId,
+    fileName: file.name,
+    mimeType: file.type || "application/octet-stream",
+    size: file.size,
+    blobKey: `knowledge:${id}`,
+    uploadedAt: new Date().toISOString(),
+    uploadedBy: "u_admin",
+  };
+}
+
 beforeEach(async () => {
   installLocalStorage();
   class TestResizeObserver implements ResizeObserver {
@@ -132,6 +145,179 @@ afterEach(async () => {
 });
 
 describe("Knowledge Center UI", () => {
+  it("creates a draft and attaches multiple queued files without leaving the editor", async () => {
+    await signIn("admin");
+    await getService().createCategory({
+      name: "ไฟล์แนบ",
+      description: "",
+      sortOrder: 0,
+    });
+    const service = getService();
+    const uploaded: KnowledgeAttachment[] = [];
+    vi.spyOn(service, "addKnowledgeAttachment").mockImplementation(async (articleId, file) => {
+      const attachment = knowledgeAttachment(articleId, file);
+      uploaded.push(attachment);
+      return attachment;
+    });
+    vi.spyOn(service, "listKnowledgeAttachments").mockImplementation(async (articleId) =>
+      uploaded.filter((item) => item.articleId === articleId),
+    );
+    renderApp();
+
+    fireEvent.click((await screen.findAllByRole("button", { name: /สร้างบทความ/ }))[0]!);
+    const dialog = await screen.findByRole("dialog", { name: "สร้างบทความ" });
+    fireEvent.change(within(dialog).getAllByRole("textbox")[0]!, {
+      target: { value: "บทความพร้อมไฟล์" },
+    });
+    const queuedFiles = [
+      new File(["guide"], "guide.pdf", { type: "application/pdf" }),
+      new File(["form"], "form.docx", {
+        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      }),
+    ];
+    const fileInput = dialog.querySelector<HTMLInputElement>('input[type="file"][multiple]');
+    if (!fileInput) throw new Error("article attachment input missing");
+    fireEvent.change(fileInput, { target: { files: queuedFiles } });
+
+    expect(await within(dialog).findByText("guide.pdf")).toBeInTheDocument();
+    expect(within(dialog).getByText("form.docx")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "บันทึกเป็นร่าง" }));
+
+    await screen.findByRole("link", { name: "บทความพร้อมไฟล์" });
+    const created = (await getService().listArticles()).find(
+      (item) => item.title === "บทความพร้อมไฟล์",
+    );
+    expect(created?.status).toBe("draft");
+    expect(await service.listKnowledgeAttachments(created!.id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ fileName: "guide.pdf" }),
+        expect.objectContaining({ fileName: "form.docx" }),
+      ]),
+    );
+  });
+
+  it("adds files in the editor without replacing existing attachments", async () => {
+    await signIn("admin");
+    const { article } = await seedCategoryAndArticle("draft");
+    const service = getService();
+    const existingFile = new File(["original"], "original.pdf", { type: "application/pdf" });
+    const attachments = [knowledgeAttachment(article.id, existingFile, "existing-original")];
+    vi.spyOn(service, "listKnowledgeAttachments").mockImplementation(async (articleId) =>
+      attachments.filter((item) => item.articleId === articleId),
+    );
+    vi.spyOn(service, "addKnowledgeAttachment").mockImplementation(async (articleId, file) => {
+      const attachment = knowledgeAttachment(articleId, file, `added-${file.name}`);
+      attachments.push(attachment);
+      return attachment;
+    });
+    renderApp();
+
+    fireEvent.click(await screen.findByRole("button", { name: `แก้ไข ${article.title}` }));
+    const dialog = await screen.findByRole("dialog", { name: "แก้ไขบทความ" });
+    await within(dialog).findByText("original.pdf");
+    fireEvent.click(within(dialog).getByRole("button", { name: "เพิ่มไฟล์แนบ" }));
+    const fileInput = dialog.querySelector<HTMLInputElement>('input[type="file"][multiple]');
+    if (!fileInput) throw new Error("article attachment input missing");
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["added"], "added.pdf", { type: "application/pdf" })] },
+    });
+
+    await waitFor(async () => {
+      const current = await service.listKnowledgeAttachments(article.id);
+      expect(current.map((item) => item.id)).toContain("existing-original");
+      expect(current.map((item) => item.fileName)).toEqual(
+        expect.arrayContaining(["original.pdf", "added.pdf"]),
+      );
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "บันทึกการแก้ไข" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(await service.listKnowledgeAttachments(article.id)).toHaveLength(2);
+  });
+
+  it("removes an existing attachment directly from the editor", async () => {
+    await signIn("admin");
+    const { article } = await seedCategoryAndArticle("draft");
+    const service = getService();
+    let attachments = [
+      knowledgeAttachment(
+        article.id,
+        new File(["remove"], "remove.pdf", { type: "application/pdf" }),
+        "remove-file",
+      ),
+    ];
+    vi.spyOn(service, "listKnowledgeAttachments").mockImplementation(async (articleId) =>
+      attachments.filter((item) => item.articleId === articleId),
+    );
+    vi.spyOn(service, "removeKnowledgeAttachment").mockImplementation(async (_articleId, id) => {
+      attachments = attachments.filter((item) => item.id !== id);
+    });
+    renderApp();
+
+    fireEvent.click(await screen.findByRole("button", { name: `แก้ไข ${article.title}` }));
+    const dialog = await screen.findByRole("dialog", { name: "แก้ไขบทความ" });
+    await within(dialog).findByText("remove.pdf");
+    fireEvent.click(within(dialog).getByRole("button", { name: "นำไฟล์ remove.pdf ออก" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "นำไฟล์แนบออกจากบทความ?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "นำไฟล์ออก" }));
+
+    await waitFor(async () => {
+      expect(await service.listKnowledgeAttachments(article.id)).toHaveLength(0);
+    });
+  });
+
+  it("keeps a saved draft open and retries a failed queued attachment upload", async () => {
+    await signIn("admin");
+    await getService().createCategory({
+      name: "ลองอัปโหลด",
+      description: "",
+      sortOrder: 0,
+    });
+    const service = getService();
+    const uploaded: KnowledgeAttachment[] = [];
+    vi.spyOn(service, "listKnowledgeAttachments").mockImplementation(async (articleId) =>
+      uploaded.filter((item) => item.articleId === articleId),
+    );
+    const addSpy = vi
+      .spyOn(service, "addKnowledgeAttachment")
+      .mockRejectedValueOnce(new Error("temporary storage failure"))
+      .mockImplementation(async (articleId, file) => {
+        const attachment = knowledgeAttachment(articleId, file, `retry-${file.name}`);
+        uploaded.push(attachment);
+        return attachment;
+      });
+    renderApp();
+
+    fireEvent.click((await screen.findAllByRole("button", { name: /สร้างบทความ/ }))[0]!);
+    let dialog = await screen.findByRole("dialog", { name: "สร้างบทความ" });
+    fireEvent.change(within(dialog).getAllByRole("textbox")[0]!, {
+      target: { value: "ร่างที่ต้องลองใหม่" },
+    });
+    const fileInput = dialog.querySelector<HTMLInputElement>('input[type="file"][multiple]');
+    if (!fileInput) throw new Error("article attachment input missing");
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["retry"], "retry.pdf", { type: "application/pdf" })] },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "บันทึกเป็นร่าง" }));
+
+    dialog = await screen.findByRole("dialog", { name: "แก้ไขบทความ" });
+    expect(await within(dialog).findByText("temporary storage failure")).toBeInTheDocument();
+    expect(within(dialog).getByText("retry.pdf")).toBeInTheDocument();
+    const draft = (await getService().listArticles()).find(
+      (item) => item.title === "ร่างที่ต้องลองใหม่",
+    );
+    expect(draft?.status).toBe("draft");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "ลองอัปโหลดไฟล์ที่ค้างอีกครั้ง" }));
+    await waitFor(async () => {
+      expect(await getService().listKnowledgeAttachments(draft!.id)).toEqual([
+        expect.objectContaining({ fileName: "retry.pdf" }),
+      ]);
+    });
+    expect(addSpy).toHaveBeenCalledTimes(2);
+    expect((await getService().getArticleById(draft!.id)).status).toBe("draft");
+    expect(within(dialog).queryByText("temporary storage failure")).not.toBeInTheDocument();
+  });
+
   it("shows the shared menu and lets Admin create categories and rich-text draft articles", async () => {
     await signIn("admin");
     renderApp();

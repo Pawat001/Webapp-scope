@@ -17,14 +17,18 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+    <div className="mb-7 flex flex-col gap-4 border-b border-border pb-5 sm:flex-row sm:items-start sm:justify-between">
+      <div className="min-w-0 border-l-2 border-primary/55 pl-4">
+        <h1 className="text-2xl font-semibold leading-tight tracking-tight">{title}</h1>
         {description && (
-          <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{description}</p>
+          <p className="mt-2 max-w-3xl text-sm leading-relaxed text-muted-foreground">
+            {description}
+          </p>
         )}
       </div>
-      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+      {actions && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 sm:pt-1">{actions}</div>
+      )}
     </div>
   );
 }
@@ -115,9 +119,16 @@ export function StatCard({
   tone?: "brand";
 }) {
   return (
-    <div className={cn("surface p-4", tone === "brand" && "border-primary/25 bg-primary-soft")}>
-      <p className="text-xs font-medium text-muted-foreground">{label}</p>
-      <p className="tabular mt-1 text-2xl font-semibold tracking-tight">{value}</p>
+    <div
+      className={cn(
+        "surface min-h-28 px-5 py-4",
+        tone === "brand" && "border-primary/25 bg-primary-soft",
+      )}
+    >
+      <p className="text-xs font-semibold text-muted-foreground">{label}</p>
+      <p className="tabular mt-2 text-[1.65rem] font-semibold leading-tight tracking-tight">
+        {value}
+      </p>
       {hint && <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>}
     </div>
   );
@@ -147,10 +158,12 @@ export function SectionCard({
 }) {
   return (
     <section className={cn("surface overflow-hidden", className)}>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-muted/25 px-5 py-4">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold">{title}</h2>
-          {description && <p className="text-xs text-muted-foreground">{description}</p>}
+          <h2 className="text-sm font-semibold tracking-tight">{title}</h2>
+          {description && (
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{description}</p>
+          )}
         </div>
         {actions}
       </div>
