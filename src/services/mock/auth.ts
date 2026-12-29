@@ -45,6 +45,12 @@ export const MOCK_ACCOUNTS: ReadonlyArray<{
     password: "personnel123",
     userId: "u_p4",
   },
+  {
+    username: "hr1",
+    email: "napatsorn.i@university.example",
+    password: "hr123",
+    userId: "u_p2",
+  },
 ];
 
 export function createMockAuth(deps: MockAuthDeps): AuthService {

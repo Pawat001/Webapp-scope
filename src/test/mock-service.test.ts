@@ -947,6 +947,8 @@ describe("Phase 2.2 — period lifecycle, authorization, workflow, scoring, evid
     expect(closed.status).toBe("closed");
     const reopened = await service.setPeriodStatus("per_2570_1", "open");
     expect(reopened.status).toBe("open");
+    await service.generatePeriodRoster("per_2570_2");
+    await service.confirmPeriodRoster("per_2570_2");
     const openedUpcoming = await service.setPeriodStatus("per_2570_2", "open");
     expect(openedUpcoming.status).toBe("open");
   });

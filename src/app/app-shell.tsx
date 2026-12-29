@@ -8,6 +8,8 @@ import {
   ListTree,
   Menu,
   RotateCcw,
+  ShieldCheck,
+  Building2,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -39,10 +41,13 @@ interface NavItem {
     | "/my-results"
     | "/my-profile"
     | "/reviews"
-    | "/knowledge";
+    | "/knowledge"
+    | "/hr-assignments"
+    | "/hr";
   label: string;
   icon: LucideIcon;
-  roles: Role[];
+  roles?: Role[];
+  requireHr?: boolean;
 }
 
 const NAV: NavItem[] = [
@@ -51,9 +56,11 @@ const NAV: NavItem[] = [
   { to: "/my-assessment", label: "แบบประเมินของฉัน", icon: FileText, roles: ["personnel"] },
   { to: "/my-results", label: "ผลการประเมินของฉัน", icon: ClipboardCheck, roles: ["personnel"] },
   { to: "/my-profile", label: "โปรไฟล์ของฉัน", icon: FileText, roles: ["personnel"] },
+  { to: "/hr", label: "ขอบเขต HR", icon: Building2, requireHr: true },
   { to: "/reviews", label: "ตรวจประเมิน", icon: ClipboardCheck, roles: ["admin"] },
   { to: "/criteria", label: "เกณฑ์การประเมิน", icon: ListTree, roles: ["admin"] },
   { to: "/periods", label: "รอบและฉบับเกณฑ์", icon: CalendarRange, roles: ["admin"] },
+  { to: "/hr-assignments", label: "จัดการสิทธิ์ HR", icon: ShieldCheck, roles: ["admin"] },
 ];
 
 function Brand() {
@@ -71,12 +78,17 @@ function Brand() {
 }
 
 function Navigation({ onNavigate }: { onNavigate?: () => void }) {
-  const { user } = useSession();
+  const { user, hrScope } = useSession();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   if (!user) return null;
+  const visibleItems = NAV.filter(
+    (item) =>
+      (item.roles ? item.roles.includes(user.role) : false) ||
+      (item.requireHr ? hrScope.hasHrAccess : false),
+  );
   return (
     <nav aria-label="เมนูหลัก" className="flex flex-col gap-1.5 px-3 py-4">
-      {NAV.filter((item) => item.roles.includes(user.role)).map((item) => {
+      {visibleItems.map((item) => {
         const active = item.to === "/" ? pathname === "/" : pathname.startsWith(item.to);
         return (
           <Link
@@ -101,9 +113,12 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 function UserMenu() {
-  const { user, signOut } = useSession();
+  const { user, hrScope, signOut } = useSession();
   const navigate = useNavigate();
   if (!user) return null;
+  const roleLabel = hrScope.hasHrAccess
+    ? `${ROLE_LABEL[user.role]} · HR ประจำคณะ`
+    : ROLE_LABEL[user.role];
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -117,14 +132,14 @@ function UserMenu() {
           </span>
           <span className="hidden min-w-0 text-left leading-tight sm:block">
             <span className="block max-w-44 truncate text-sm font-medium">{user.name}</span>
-            <span className="block text-xs text-muted-foreground">{ROLE_LABEL[user.role]}</span>
+            <span className="block text-xs text-muted-foreground">{roleLabel}</span>
           </span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-80">
         <DropdownMenuLabel className="font-normal">
           <p className="text-sm font-medium">{user.name}</p>
-          <p className="text-xs text-muted-foreground">{ROLE_LABEL[user.role]}</p>
+          <p className="text-xs text-muted-foreground">{roleLabel}</p>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem

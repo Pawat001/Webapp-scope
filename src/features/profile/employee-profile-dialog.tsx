@@ -60,7 +60,24 @@ export function EmployeeProfileDialog({
                   <div className="border-b px-5 py-3">
                     <dt className="text-xs text-muted-foreground">คณะ/หน่วยงาน ณ วันที่ส่ง</dt>
                     <dd className="mt-1 text-sm font-medium">
-                      {profile.data.assessmentProfileSnapshot.facultyOrUnit}
+                      {profile.data.assessmentProfileSnapshot.facultyName ??
+                        profile.data.assessmentProfileSnapshot.facultyOrUnit}
+                    </dd>
+                  </div>
+                  <div className="border-b px-5 py-3 sm:border-b-0">
+                    <dt className="text-xs text-muted-foreground">สาขา/ภาควิชา ณ วันที่ส่ง</dt>
+                    <dd className="mt-1 text-sm font-medium">
+                      {profile.data.assessmentProfileSnapshot.branchName ?? "-"}
+                    </dd>
+                  </div>
+                  <div className="px-5 py-3">
+                    <dt className="text-xs text-muted-foreground">กลุ่มบุคลากร ณ วันที่ส่ง</dt>
+                    <dd className="mt-1 text-sm font-medium">
+                      {profile.data.assessmentProfileSnapshot.personnelCategory === "support"
+                        ? "สายสนับสนุน"
+                        : profile.data.assessmentProfileSnapshot.personnelCategory === "academic"
+                          ? "สายวิชาการ"
+                          : "-"}
                     </dd>
                   </div>
                 </dl>

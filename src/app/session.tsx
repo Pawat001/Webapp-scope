@@ -10,11 +10,20 @@ import {
 } from "react";
 import type { User } from "@/domain/types";
 import { getAuthService, getService } from "@/services";
+import type { HrScopeSummary } from "@/services/assessment-service";
 import type { AuthCredentials, AuthUser } from "@/services/auth-service";
+
+const EMPTY_HR_SCOPE: HrScopeSummary = {
+  hasHrAccess: false,
+  faculties: [],
+  assignments: [],
+};
 
 interface SessionValue {
   user: AuthUser | null;
   users: User[];
+  hrScope: HrScopeSummary;
+  isHrScopeLoading: boolean;
   isLoading: boolean;
   signIn: (credentials: AuthCredentials) => Promise<void>;
   signOut: () => Promise<void>;
@@ -38,6 +47,11 @@ export function SessionProvider({
     queryFn: () => getService().listUsers(),
     enabled: Boolean(user),
     staleTime: Infinity,
+  });
+  const hrScope = useQuery({
+    queryKey: ["hr-scope", user?.id],
+    queryFn: () => getService().getMyHrScope(),
+    enabled: Boolean(user),
   });
 
   useEffect(() => {
@@ -63,8 +77,16 @@ export function SessionProvider({
   }, [queryClient]);
 
   const value = useMemo(() => {
-    return { user, users: users.data ?? [], isLoading, signIn, signOut };
-  }, [user, users.data, isLoading, signIn, signOut]);
+    return {
+      user,
+      users: users.data ?? [],
+      hrScope: hrScope.data ?? EMPTY_HR_SCOPE,
+      isHrScopeLoading: Boolean(user) && hrScope.isPending,
+      isLoading,
+      signIn,
+      signOut,
+    };
+  }, [user, users.data, hrScope.data, hrScope.isPending, isLoading, signIn, signOut]);
 
   if (isLoading) return <>{fallback}</>;
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

@@ -250,7 +250,7 @@ describe("mock database migrations", () => {
     delete v2["knowledgeAttachments"];
     const v5FromV2 = migrateMockDb(v2);
     for (const migrated of [v5FromV1, v5FromV2, v5FromV3, v5FromV4]) {
-      expect(migrated.schema).toBe(6);
+      expect(migrated.schema).toBe(9);
       expect(
         migrated.periods.every(
           (period) => period.publishedAt === null && period.publishedBy === null,
@@ -282,6 +282,230 @@ describe("mock database migrations", () => {
       email: "employee-01@example.test",
     });
     expect(migrated.submissions[0]?.assessmentProfileSnapshot).toBeNull();
+  });
+
+  it("upgrades V6 to V7, preserving legacy snapshots and unmapped facultyOrUnit", () => {
+    const v7 = migrateMockDb(v1);
+    const v6 = structuredClone(v7) as unknown as Record<string, unknown>;
+    v6["schema"] = 6;
+    delete v6["faculties"];
+    delete v6["branches"];
+    v6["employeeProfiles"] = (v6["employeeProfiles"] as Array<Record<string, unknown>>).map(
+      (profile) => {
+        const copy = { ...profile };
+        delete copy["facultyId"];
+        delete copy["facultyName"];
+        delete copy["branchId"];
+        delete copy["branchName"];
+        delete copy["personnelCategory"];
+        return copy;
+      },
+    );
+    // Add an unmapped personnel user + profile to ensure no guessing occurs.
+    (v6["users"] as Array<Record<string, unknown>>).push({
+      id: "u_legacy_custom",
+      name: "บุคลากรเดิม",
+      email: "legacy@example.test",
+      role: "personnel",
+      department: "หน่วยงานเดิม",
+      position: "นักวิชาการ",
+    });
+    (v6["employeeProfiles"] as Array<Record<string, unknown>>).push({
+      userId: "u_legacy_custom",
+      employeeId: "EMP-LEGACY-99",
+      fullName: "บุคลากรเดิม",
+      position: "นักวิชาการ",
+      facultyOrUnit: "สำนักงานอธิการบดี (ข้อมูลเดิม)",
+      employmentType: "พนักงานมหาวิทยาลัย",
+      startDate: "2019-05-01",
+      employmentStatus: "ปฏิบัติงาน",
+      email: "legacy@example.test",
+    });
+    // Simulate a V6 submission with an existing V6 snapshot.
+    const subs = v6["submissions"] as Array<Record<string, unknown>>;
+    subs[0] = {
+      ...subs[0],
+      assessmentProfileSnapshot: {
+        position: "ตำแหน่งเดิม ณ V6",
+        facultyOrUnit: "หน่วยงานเดิม ณ V6",
+      },
+    };
+
+    const migrated = migrateMockDb(v6);
+    expect(migrated.schema).toBe(9);
+    expect(migrated.faculties.length).toBeGreaterThanOrEqual(2);
+    expect(migrated.branches.length).toBeGreaterThanOrEqual(3);
+
+    const p1 = migrated.employeeProfiles.find((p) => p.userId === "u_p1");
+    expect(p1).toMatchObject({
+      facultyId: "fac_sci",
+      branchId: "br_cs",
+      personnelCategory: "academic",
+    });
+    const p6 = migrated.employeeProfiles.find((p) => p.userId === "u_p6");
+    expect(p6).toMatchObject({
+      facultyId: "fac_sci",
+      branchId: "br_stat",
+      personnelCategory: "support",
+    });
+    const unmapped = migrated.employeeProfiles.find((p) => p.userId === "u_legacy_custom");
+    expect(unmapped).toMatchObject({
+      facultyOrUnit: "สำนักงานอธิการบดี (ข้อมูลเดิม)",
+      facultyId: null,
+      facultyName: null,
+      branchId: null,
+      branchName: null,
+      personnelCategory: "academic",
+    });
+
+    expect(migrated.submissions[0]?.assessmentProfileSnapshot).toEqual({
+      position: "ตำแหน่งเดิม ณ V6",
+      facultyOrUnit: "หน่วยงานเดิม ณ V6",
+      facultyId: null,
+      facultyName: null,
+      branchId: null,
+      branchName: null,
+      personnelCategory: null,
+    });
+  });
+
+  it("rejects invalid organization codes, branch references, and profile org references", () => {
+    const valid = migrateMockDb(v1);
+
+    const dupFacultyCode = structuredClone(valid);
+    dupFacultyCode.faculties[1]!.code = dupFacultyCode.faculties[0]!.code;
+    expect(() => migrateMockDb(dupFacultyCode)).toThrow(MockDbMigrationError);
+
+    const badBranchFaculty = structuredClone(valid);
+    badBranchFaculty.branches[0]!.facultyId = "fac_missing";
+    expect(() => migrateMockDb(badBranchFaculty)).toThrow(MockDbMigrationError);
+
+    const mismatchedProfileBranch = structuredClone(valid);
+    mismatchedProfileBranch.employeeProfiles[0]!.facultyId = "fac_eng";
+    mismatchedProfileBranch.employeeProfiles[0]!.facultyName = "คณะวิศวกรรมศาสตร์ (ข้อมูลจำลอง)";
+    mismatchedProfileBranch.employeeProfiles[0]!.branchId = "br_cs"; // belongs to fac_sci
+    expect(() => migrateMockDb(mismatchedProfileBranch)).toThrow(MockDbMigrationError);
+
+    const dupActiveHr = structuredClone(valid);
+    dupActiveHr.hrAssignments = [
+      {
+        id: "hr_1",
+        userId: "u_p2",
+        facultyId: "fac_sci",
+        assignedBy: "u_admin",
+        assignedAt: "2026-10-01T00:00:00.000Z",
+        status: "active",
+        revokedBy: null,
+        revokedAt: null,
+      },
+      {
+        id: "hr_2",
+        userId: "u_p2",
+        facultyId: "fac_sci",
+        assignedBy: "u_admin",
+        assignedAt: "2026-10-02T00:00:00.000Z",
+        status: "active",
+        revokedBy: null,
+        revokedAt: null,
+      },
+    ];
+    expect(() => migrateMockDb(dupActiveHr)).toThrow(MockDbMigrationError);
+
+    const badHrFaculty = structuredClone(valid);
+    badHrFaculty.hrAssignments = [
+      {
+        id: "hr_bad",
+        userId: "u_p2",
+        facultyId: "fac_missing",
+        assignedBy: "u_admin",
+        assignedAt: "2026-10-01T00:00:00.000Z",
+        status: "active",
+        revokedBy: null,
+        revokedAt: null,
+      },
+    ];
+    expect(() => migrateMockDb(badHrFaculty)).toThrow(MockDbMigrationError);
+  });
+
+  it("upgrades V7 to V8 with an empty hrAssignments collection without granting HR privileges", () => {
+    const v8 = migrateMockDb(v1);
+    const v7 = structuredClone(v8) as unknown as Record<string, unknown>;
+    v7["schema"] = 7;
+    delete v7["hrAssignments"];
+
+    const migrated = migrateMockDb(v7);
+    expect(migrated.schema).toBe(9);
+    expect(migrated.hrAssignments).toEqual([]);
+    expect(migrated.periodRosters).toEqual([]);
+    expect(migrated.faculties).toEqual(v8.faculties);
+    expect(migrated.employeeProfiles).toEqual(v8.employeeProfiles);
+  });
+
+  it("upgrades V8 to V9 with empty periodRosters and default academic eligibility", () => {
+    const v9 = migrateMockDb(v1);
+    const v8 = structuredClone(v9) as unknown as Record<string, unknown>;
+    v8["schema"] = 8;
+    delete v8["periodRosters"];
+    v8["periods"] = (v8["periods"] as Array<Record<string, unknown>>).map((period) => {
+      const copy = { ...period };
+      delete copy["eligiblePersonnelCategories"];
+      return copy;
+    });
+
+    const migrated = migrateMockDb(v8);
+    expect(migrated.schema).toBe(9);
+    expect(migrated.periodRosters).toEqual([]);
+    expect(
+      migrated.periods.every((p) => p.eligiblePersonnelCategories.join(",") === "academic"),
+    ).toBe(true);
+    expect(migrated.periods.map((p) => p.status)).toEqual(v9.periods.map((p) => p.status));
+    expect(migrated.submissions).toEqual(v9.submissions);
+  });
+
+  it("rejects malformed draft/confirmed period rosters and duplicate roster users", () => {
+    const valid = migrateMockDb(v1);
+    const baseRoster = {
+      id: "ros_1",
+      periodId: "per_2570_2",
+      status: "draft" as const,
+      generatedAt: "2026-10-01T00:00:00.000Z",
+      generatedBy: "u_admin",
+      confirmedAt: null,
+      confirmedBy: null,
+      entries: [
+        {
+          userId: "u_p1",
+          employeeId: "EMP-SAMPLE-01",
+          fullName: "บุคลากรตัวอย่าง 01",
+          facultyId: "fac_sci",
+          facultyName: "คณะวิทยาศาสตร์ (ข้อมูลจำลอง)",
+          branchId: "br_cs",
+          branchName: "สาขาวิชาวิทยาการคอมพิวเตอร์ (ข้อมูลจำลอง)",
+          personnelCategory: "academic" as const,
+          included: true,
+          source: "auto" as const,
+          adjustmentReason: "",
+          adjustedBy: null,
+          adjustedAt: null,
+        },
+      ],
+    };
+
+    const draftWithConfirm = structuredClone(valid);
+    draftWithConfirm.periodRosters = [{ ...baseRoster, confirmedAt: "2026-10-02T00:00:00.000Z" }];
+    expect(() => migrateMockDb(draftWithConfirm)).toThrow(MockDbMigrationError);
+
+    const confirmedMissingBy = structuredClone(valid);
+    confirmedMissingBy.periodRosters = [
+      { ...baseRoster, status: "confirmed", confirmedAt: "2026-10-02T00:00:00.000Z" },
+    ];
+    expect(() => migrateMockDb(confirmedMissingBy)).toThrow(MockDbMigrationError);
+
+    const duplicateUser = structuredClone(valid);
+    duplicateUser.periodRosters = [
+      { ...baseRoster, entries: [baseRoster.entries[0]!, { ...baseRoster.entries[0]! }] },
+    ];
+    expect(() => migrateMockDb(duplicateUser)).toThrow(MockDbMigrationError);
   });
 
   it("rejects malformed V6 publication metadata", () => {
@@ -486,7 +710,7 @@ describe("mock database migrations", () => {
 
     await service.listPeriods();
     const persisted = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
-    expect(persisted.schema).toBe(6);
+    expect(persisted.schema).toBe(9);
     expect(persisted.workloadEntries).toHaveLength(v1.entries.length);
     expect(persisted.legacyAssessmentSnapshots).toHaveLength(v1.entries.length);
     expect(persisted.auditEvents).toEqual(v1.auditEvents);
@@ -517,7 +741,7 @@ describe("mock database migrations", () => {
 
     await service.listPeriods();
     const upgraded = JSON.parse(kv.get(MOCK_DB_KEY) ?? "null") as MockDb;
-    expect(upgraded.schema).toBe(6);
+    expect(upgraded.schema).toBe(9);
     expect(upgraded.workloadEntries).toEqual(v2.workloadEntries);
     expect(upgraded.assessments).toEqual(v2.assessments);
     expect(upgraded.evidenceAssessments).toEqual(v2.evidenceAssessments);
@@ -566,7 +790,7 @@ describe("mock database migrations", () => {
 
     const upgraded = migrateMockDb(schema3);
 
-    expect(upgraded.schema).toBe(6);
+    expect(upgraded.schema).toBe(9);
     expect(upgraded.knowledgeArticles[0]?.coverImage).toBeNull();
   });
   it("rejects V3 data when knowledgeArticles is not an array", () => {

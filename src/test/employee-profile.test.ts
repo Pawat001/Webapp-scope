@@ -67,6 +67,11 @@ describe("Employee profile service", () => {
     expect(submitted.assessmentProfileSnapshot).toEqual({
       position: profile?.position,
       facultyOrUnit: profile?.facultyOrUnit,
+      facultyId: profile?.facultyId ?? null,
+      facultyName: profile?.facultyName ?? null,
+      branchId: profile?.branchId ?? null,
+      branchName: profile?.branchName ?? null,
+      personnelCategory: profile?.personnelCategory ?? null,
     });
 
     const snapshot = submitted.assessmentProfileSnapshot;
@@ -80,6 +85,11 @@ describe("Employee profile service", () => {
     submittedRecord.status = "revision_required";
     changedProfile.position = "ตำแหน่งใหม่ (ข้อมูลจำลอง)";
     changedProfile.facultyOrUnit = "หน่วยงานใหม่ (ข้อมูลจำลอง)";
+    changedProfile.facultyId = "fac_eng";
+    changedProfile.facultyName = "คณะวิศวกรรมศาสตร์ (ข้อมูลจำลอง)";
+    changedProfile.branchId = "br_ce";
+    changedProfile.branchName = "สาขาวิชาวิศวกรรมคอมพิวเตอร์ (ข้อมูลจำลอง)";
+    changedProfile.personnelCategory = "support";
     kv.set(MOCK_DB_KEY, JSON.stringify(persistedDb));
     service = createMockService({
       kv,
@@ -101,5 +111,17 @@ describe("Employee profile service", () => {
     actorId = "u_p4";
     const oldSubmission = await service.submitSubmission("sub_p4");
     expect(oldSubmission.assessmentProfileSnapshot).toBeNull();
+  });
+
+  it("keeps support personnel profile access while enforcing academic-only period eligibility", async () => {
+    actorId = "u_p6";
+    const profile = await service.getMyEmployeeProfile();
+    expect(profile.personnelCategory).toBe("support");
+    expect(profile.facultyId).toBe("fac_sci");
+    expect(profile.branchId).toBe("br_stat");
+
+    await expect(service.getOrCreateSubmission("u_p6", "per_2570_1")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
   });
 });

@@ -21,7 +21,7 @@ import type {
   User,
   WorkEntry,
 } from "@/domain/types";
-import { migrateMockDb, type MockDb, type MockDbV1 } from "./migrations";
+import { migrateMockDb, validateMockDb, type MockDb, type MockDbV1 } from "./migrations";
 
 const V1 = "ver_2569";
 const V2 = "ver_2570";
@@ -475,7 +475,7 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
   const nodes = [...previous, ...current];
   const byId = new Map(nodes.map((n) => [n.id, n]));
 
-  const periods: EvaluationPeriod[] = [
+  const periods: Array<Omit<EvaluationPeriod, "eligiblePersonnelCategories">> = [
     {
       id: "per_2569_2",
       name: "รอบที่ 2 ปีงบประมาณ 2569",
@@ -873,5 +873,17 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
 }
 
 export function buildSeed(now: number = Date.now()): MockDb {
-  return migrateMockDb(buildLegacySeedV1(now));
+  const db = migrateMockDb(buildLegacySeedV1(now));
+  db.hrAssignments.push({
+    id: "hr_seed_1",
+    userId: "u_p2",
+    facultyId: "fac_sci",
+    assignedBy: "u_admin",
+    assignedAt: new Date(now - 24 * 60 * 3600_000).toISOString(),
+    status: "active",
+    revokedBy: null,
+    revokedAt: null,
+  });
+  validateMockDb(db);
+  return db;
 }

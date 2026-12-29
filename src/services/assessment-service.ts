@@ -25,12 +25,16 @@ import type {
   EvidenceAssessment,
   EvidenceAssessmentStatus,
   EvaluationPeriod,
+  Faculty,
   FieldType,
   FieldValue,
   HistoricalAttachment,
+  HrFacultyAssignment,
   Id,
   LegacyAssessmentSnapshot,
+  PeriodRoster,
   PeriodStatus,
+  PersonnelCategory,
   ReviewEvent,
   Submission,
   User,
@@ -86,6 +90,25 @@ export interface SubmissionBundle {
 export interface SubmissionOwnerProfile {
   profile: EmployeeProfile;
   assessmentProfileSnapshot: AssessmentProfileSnapshot | null;
+}
+
+export interface HrScopeSummary {
+  hasHrAccess: boolean;
+  faculties: Faculty[];
+  assignments: HrFacultyAssignment[];
+}
+
+export interface HrScopedPersonnelItem {
+  userId: Id;
+  employeeId: string;
+  fullName: string;
+  position: string;
+  facultyId: Id | null;
+  facultyName: string | null;
+  branchId: Id | null;
+  branchName: string | null;
+  personnelCategory: PersonnelCategory;
+  employmentStatus: string;
 }
 
 export type PersonnelFieldType = Exclude<FieldType, "score">;
@@ -158,6 +181,13 @@ export interface PeriodInput {
   startDate: string;
   endDate: string;
   versionId: Id;
+  eligiblePersonnelCategories?: PersonnelCategory[];
+}
+
+export interface RosterEntryAdjustmentInput {
+  userId: Id;
+  included: boolean;
+  reason: string;
 }
 
 export type NodePatch = Partial<
@@ -211,6 +241,14 @@ export interface AssessmentService {
   getMyEmployeeProfile(): Promise<EmployeeProfile>;
   getSubmissionOwnerProfile(submissionId: Id): Promise<SubmissionOwnerProfile>;
 
+  // Organization & HR Scope
+  listFaculties(): Promise<Faculty[]>;
+  listHrAssignments(): Promise<HrFacultyAssignment[]>;
+  assignHrFaculty(input: { userId: Id; facultyId: Id }): Promise<HrFacultyAssignment>;
+  revokeHrFaculty(assignmentId: Id): Promise<HrFacultyAssignment>;
+  getMyHrScope(): Promise<HrScopeSummary>;
+  listHrFacultyAcademicPersonnel(facultyId: Id): Promise<HrScopedPersonnelItem[]>;
+
   // Rounds
   listPeriods(): Promise<EvaluationPeriod[]>;
   createPeriod(input: PeriodInput): Promise<EvaluationPeriod>;
@@ -219,6 +257,13 @@ export interface AssessmentService {
   publishPeriod(id: Id): Promise<EvaluationPeriod>;
   unpublishPeriod(id: Id, reason: string): Promise<EvaluationPeriod>;
   deletePeriod(id: Id): Promise<void>;
+
+  // Period Roster
+  getPeriodRoster(periodId: Id): Promise<PeriodRoster | null>;
+  generatePeriodRoster(periodId: Id): Promise<PeriodRoster>;
+  refreshPeriodRoster(periodId: Id): Promise<PeriodRoster>;
+  adjustPeriodRosterEntry(periodId: Id, input: RosterEntryAdjustmentInput): Promise<PeriodRoster>;
+  confirmPeriodRoster(periodId: Id): Promise<PeriodRoster>;
 
   // Criteria versions
   listVersions(): Promise<VersionSummary[]>;

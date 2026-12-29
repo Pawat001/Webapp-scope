@@ -103,6 +103,7 @@ export function LoginPage() {
             <p>Admin: admin / admin123</p>
             <p>Personnel 1: personnel1 / personnel123</p>
             <p>Personnel 2: personnel2 / personnel123</p>
+            <p>Personnel + HR: hr1 / hr123</p>
             <p>การเข้าสู่ระบบนี้เป็น mock เฉพาะสภาพแวดล้อมพัฒนา ไม่ใช่ระบบยืนยันตัวตนจริง</p>
           </div>
         </details>

@@ -1,12 +1,18 @@
 import { formatDate } from "@/domain/format";
-import type { EmployeeProfile } from "@/domain/types";
+import type { EmployeeProfile, PersonnelCategory } from "@/domain/types";
+
+function formatPersonnelCategory(category: PersonnelCategory): string {
+  return category === "support" ? "สายสนับสนุน" : "สายวิชาการ";
+}
 
 const PROFILE_FIELDS: Array<{ label: string; value: (profile: EmployeeProfile) => string }> = [
   { label: "รหัสบุคลากร", value: (profile) => profile.employeeId },
   { label: "ชื่อ-นามสกุล", value: (profile) => profile.fullName },
   { label: "ตำแหน่ง", value: (profile) => profile.position },
-  { label: "คณะ/หน่วยงาน", value: (profile) => profile.facultyOrUnit },
-  { label: "ประเภทบุคลากร", value: (profile) => profile.employmentType },
+  { label: "คณะ", value: (profile) => profile.facultyName ?? profile.facultyOrUnit },
+  { label: "สาขา/ภาควิชา", value: (profile) => profile.branchName ?? "-" },
+  { label: "กลุ่มบุคลากร", value: (profile) => formatPersonnelCategory(profile.personnelCategory) },
+  { label: "ประเภทการจ้าง", value: (profile) => profile.employmentType },
   { label: "วันเริ่มปฏิบัติงาน", value: (profile) => formatDate(profile.startDate) },
   { label: "สถานะการทำงาน", value: (profile) => profile.employmentStatus },
   { label: "อีเมล", value: (profile) => profile.email },

@@ -15,12 +15,45 @@ export interface User {
   position: string;
 }
 
+export type PersonnelCategory = "academic" | "support";
+
+export interface Faculty {
+  id: Id;
+  code: string;
+  name: string;
+}
+
+export interface Branch {
+  id: Id;
+  facultyId: Id;
+  code: string;
+  name: string;
+}
+
+export type HrAssignmentStatus = "active" | "revoked";
+
+export interface HrFacultyAssignment {
+  id: Id;
+  userId: Id;
+  facultyId: Id;
+  assignedBy: Id;
+  assignedAt: string;
+  status: HrAssignmentStatus;
+  revokedBy: Id | null;
+  revokedAt: string | null;
+}
+
 export interface EmployeeProfile {
   userId: Id;
   employeeId: string;
   fullName: string;
   position: string;
   facultyOrUnit: string;
+  facultyId: Id | null;
+  facultyName: string | null;
+  branchId: Id | null;
+  branchName: string | null;
+  personnelCategory: PersonnelCategory;
   employmentType: string;
   startDate: string;
   employmentStatus: string;
@@ -30,6 +63,11 @@ export interface EmployeeProfile {
 export interface AssessmentProfileSnapshot {
   position: string;
   facultyOrUnit: string;
+  facultyId: Id | null;
+  facultyName: string | null;
+  branchId: Id | null;
+  branchName: string | null;
+  personnelCategory: PersonnelCategory | null;
 }
 
 export type PeriodStatus = "upcoming" | "open" | "closed";
@@ -42,8 +80,39 @@ export interface EvaluationPeriod {
   status: PeriodStatus;
   /** Criteria version this period is assessed against. */
   versionId: Id;
+  eligiblePersonnelCategories: PersonnelCategory[];
   publishedAt: string | null;
   publishedBy: Id | null;
+}
+
+export type PeriodRosterStatus = "draft" | "confirmed";
+export type RosterEntrySource = "auto" | "manual";
+
+export interface PeriodRosterEntry {
+  userId: Id;
+  employeeId: string;
+  fullName: string;
+  facultyId: Id | null;
+  facultyName: string | null;
+  branchId: Id | null;
+  branchName: string | null;
+  personnelCategory: PersonnelCategory;
+  included: boolean;
+  source: RosterEntrySource;
+  adjustmentReason: string;
+  adjustedBy: Id | null;
+  adjustedAt: string | null;
+}
+
+export interface PeriodRoster {
+  id: Id;
+  periodId: Id;
+  status: PeriodRosterStatus;
+  generatedAt: string;
+  generatedBy: Id;
+  confirmedAt: string | null;
+  confirmedBy: Id | null;
+  entries: PeriodRosterEntry[];
 }
 
 export interface AssessmentVersion {

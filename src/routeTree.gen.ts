@@ -11,6 +11,8 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as CriteriaRouteImport } from './routes/criteria'
+import { Route as HrRouteImport } from './routes/hr'
+import { Route as HrAssignmentsRouteImport } from './routes/hr-assignments'
 import { Route as KnowledgeRouteImport } from './routes/knowledge'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MyAssessmentRouteImport } from './routes/my-assessment'
@@ -30,6 +32,16 @@ const IndexRoute = IndexRouteImport.update({
 const CriteriaRoute = CriteriaRouteImport.update({
   id: '/criteria',
   path: '/criteria',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HrRoute = HrRouteImport.update({
+  id: '/hr',
+  path: '/hr',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HrAssignmentsRoute = HrAssignmentsRouteImport.update({
+  id: '/hr-assignments',
+  path: '/hr-assignments',
   getParentRoute: () => rootRouteImport,
 } as any)
 const KnowledgeRoute = KnowledgeRouteImport.update({
@@ -86,6 +98,8 @@ const ReviewsSubmissionIdRoute = ReviewsSubmissionIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/criteria': typeof CriteriaRoute
+  '/hr': typeof HrRoute
+  '/hr-assignments': typeof HrAssignmentsRoute
   '/knowledge': typeof KnowledgeRouteWithChildren
   '/login': typeof LoginRoute
   '/my-assessment': typeof MyAssessmentRoute
@@ -100,6 +114,8 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/criteria': typeof CriteriaRoute
+  '/hr': typeof HrRoute
+  '/hr-assignments': typeof HrAssignmentsRoute
   '/login': typeof LoginRoute
   '/my-assessment': typeof MyAssessmentRoute
   '/my-profile': typeof MyProfileRoute
@@ -114,6 +130,8 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/criteria': typeof CriteriaRoute
+  '/hr': typeof HrRoute
+  '/hr-assignments': typeof HrAssignmentsRoute
   '/knowledge': typeof KnowledgeRouteWithChildren
   '/login': typeof LoginRoute
   '/my-assessment': typeof MyAssessmentRoute
@@ -130,6 +148,8 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/criteria'
+    | '/hr'
+    | '/hr-assignments'
     | '/knowledge'
     | '/login'
     | '/my-assessment'
@@ -144,6 +164,8 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/criteria'
+    | '/hr'
+    | '/hr-assignments'
     | '/login'
     | '/my-assessment'
     | '/my-profile'
@@ -157,6 +179,8 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/criteria'
+    | '/hr'
+    | '/hr-assignments'
     | '/knowledge'
     | '/login'
     | '/my-assessment'
@@ -172,6 +196,8 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CriteriaRoute: typeof CriteriaRoute
+  HrRoute: typeof HrRoute
+  HrAssignmentsRoute: typeof HrAssignmentsRoute
   KnowledgeRoute: typeof KnowledgeRouteWithChildren
   LoginRoute: typeof LoginRoute
   MyAssessmentRoute: typeof MyAssessmentRoute
@@ -196,6 +222,20 @@ declare module '@tanstack/react-router' {
       path: '/criteria'
       fullPath: '/criteria'
       preLoaderRoute: typeof CriteriaRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/hr': {
+      id: '/hr'
+      path: '/hr'
+      fullPath: '/hr'
+      preLoaderRoute: typeof HrRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/hr-assignments': {
+      id: '/hr-assignments'
+      path: '/hr-assignments'
+      fullPath: '/hr-assignments'
+      preLoaderRoute: typeof HrAssignmentsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/knowledge': {
@@ -288,6 +328,8 @@ const KnowledgeRouteWithChildren = KnowledgeRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CriteriaRoute: CriteriaRoute,
+  HrRoute: HrRoute,
+  HrAssignmentsRoute: HrAssignmentsRoute,
   KnowledgeRoute: KnowledgeRouteWithChildren,
   LoginRoute: LoginRoute,
   MyAssessmentRoute: MyAssessmentRoute,

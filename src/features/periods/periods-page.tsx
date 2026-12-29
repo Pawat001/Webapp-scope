@@ -9,6 +9,7 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Users,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
@@ -62,6 +63,7 @@ import { formatDate } from "@/domain/format";
 import type { EvaluationPeriod, PeriodStatus } from "@/domain/types";
 import type { Tone } from "@/domain/workflow";
 import { getService, type PeriodInput, type VersionSummary } from "@/services";
+import { PeriodRosterDialog } from "./period-roster-dialog";
 
 const PERIOD_STATUS: Record<PeriodStatus, { label: string; tone: Tone }> = {
   upcoming: { label: "ยังไม่เปิด", tone: "neutral" },
@@ -312,6 +314,7 @@ export function PeriodsPage() {
   const [unpublishReason, setUnpublishReason] = useState("");
   const [publicationError, setPublicationError] = useState<string | null>(null);
   const [publicationBusyId, setPublicationBusyId] = useState<string | null>(null);
+  const [rosterPeriod, setRosterPeriod] = useState<EvaluationPeriod | null>(null);
 
   const refresh = async () => {
     await Promise.all([
@@ -490,6 +493,9 @@ export function PeriodsPage() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
+                          <DropdownMenuItem onSelect={() => setRosterPeriod(period)}>
+                            <Users aria-hidden /> รายชื่อผู้มีสิทธิ์
+                          </DropdownMenuItem>
                           {period.status === "upcoming" && (
                             <DropdownMenuItem
                               onSelect={() =>
@@ -710,6 +716,7 @@ export function PeriodsPage() {
         }
       />
       <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
+      <PeriodRosterDialog period={rosterPeriod} onClose={() => setRosterPeriod(null)} />
       {publicationError && (
         <p role="alert" className="text-sm text-destructive">
           {publicationError}

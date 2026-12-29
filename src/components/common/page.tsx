@@ -135,11 +135,21 @@ export function StatCard({
 }
 
 /** UI route guard. The API/service must still enforce every permission. */
-export function RoleGate({ roles, children }: { roles: Role[]; children: ReactNode }) {
-  const { user, isLoading } = useSession();
-  if (isLoading) return <LoadingBlock />;
+export function RoleGate({
+  roles,
+  requireHr = false,
+  children,
+}: {
+  roles?: Role[];
+  requireHr?: boolean;
+  children: ReactNode;
+}) {
+  const { user, hrScope, isHrScopeLoading, isLoading } = useSession();
+  if (isLoading || (requireHr && isHrScopeLoading)) return <LoadingBlock />;
   if (!user) return <Navigate to="/login" />;
-  if (roles.includes(user.role)) return <>{children}</>;
+  const allowedByRole = roles ? roles.includes(user.role) : false;
+  const allowedByHr = requireHr ? hrScope.hasHrAccess : false;
+  if (allowedByRole || allowedByHr) return <>{children}</>;
   return <Navigate to="/" />;
 }
 

@@ -6,15 +6,20 @@ import type {
   AssessmentRecord,
   AssessmentVersion,
   AuditEvent,
+  Branch,
   EntryDecision,
   EntryReview,
   EntryScoreInput,
   EmployeeProfile,
   EvaluationPeriod,
   EvidenceAssessment,
+  Faculty,
   HistoricalAttachment,
+  HrFacultyAssignment,
   Id,
   LegacyAssessmentSnapshot,
+  PeriodRoster,
+  PersonnelCategory,
   ReviewEvent,
   Role,
   Submission,
@@ -36,7 +41,10 @@ import {
 } from "@/domain/knowledge";
 
 type LegacyUser = Omit<User, "role"> & { role: Role | "reviewer" };
-type LegacyPeriod = Omit<EvaluationPeriod, "publishedAt" | "publishedBy">;
+type LegacyPeriod = Omit<
+  EvaluationPeriod,
+  "publishedAt" | "publishedBy" | "eligiblePersonnelCategories"
+>;
 
 export interface MockDbV1 {
   schema: 1;
@@ -58,10 +66,14 @@ export interface LegacyEntryAssessmentState {
 }
 
 export interface MockDb {
-  schema: 6;
+  schema: 9;
   users: User[];
+  faculties: Faculty[];
+  branches: Branch[];
   employeeProfiles: EmployeeProfile[];
+  hrAssignments: HrFacultyAssignment[];
   periods: EvaluationPeriod[];
+  periodRosters: PeriodRoster[];
   versions: AssessmentVersion[];
   nodes: AssessmentNode[];
   submissions: Submission[];
@@ -79,15 +91,65 @@ export interface MockDb {
   knowledgeAttachments: KnowledgeAttachment[];
 }
 
-type MockDbV5 = Omit<MockDb, "schema" | "employeeProfiles"> & {
+type LegacyPeriodV8 = Omit<EvaluationPeriod, "eligiblePersonnelCategories"> & {
+  eligiblePersonnelCategories?: PersonnelCategory[];
+};
+
+type MockDbV8 = Omit<MockDb, "schema" | "periods" | "periodRosters"> & {
+  schema: 8;
+  periods: LegacyPeriodV8[];
+  periodRosters?: PeriodRoster[];
+};
+
+type MockDbV7 = Omit<MockDbV8, "schema" | "hrAssignments"> & {
+  schema: 7;
+  hrAssignments?: HrFacultyAssignment[];
+};
+
+type LegacyEmployeeProfileV6 = Omit<
+  EmployeeProfile,
+  "facultyId" | "facultyName" | "branchId" | "branchName" | "personnelCategory"
+> & {
+  facultyId?: Id | null;
+  facultyName?: string | null;
+  branchId?: Id | null;
+  branchName?: string | null;
+  personnelCategory?: PersonnelCategory;
+};
+
+type LegacyAssessmentProfileSnapshotV6 = Pick<
+  AssessmentProfileSnapshot,
+  "position" | "facultyOrUnit"
+> &
+  Partial<AssessmentProfileSnapshot>;
+
+type LegacySubmissionV6 = Omit<Submission, "assessmentProfileSnapshot"> & {
+  assessmentProfileSnapshot?: LegacyAssessmentProfileSnapshotV6 | null;
+};
+
+type MockDbV6 = Omit<
+  MockDbV8,
+  "schema" | "faculties" | "branches" | "employeeProfiles" | "submissions" | "hrAssignments"
+> & {
+  schema: 6;
+  faculties?: Faculty[];
+  branches?: Branch[];
+  employeeProfiles: LegacyEmployeeProfileV6[];
+  submissions: LegacySubmissionV6[];
+};
+
+type MockDbV5 = Omit<MockDbV6, "schema" | "employeeProfiles"> & {
   schema: 5;
-  employeeProfiles?: EmployeeProfile[];
+  employeeProfiles?: LegacyEmployeeProfileV6[];
 };
 
 /** V3 knowledge articles predate the cover image field. */
 type KnowledgeArticleV3 = Omit<KnowledgeArticle, "coverImage">;
 
-type MockDbV3 = Omit<MockDb, "schema" | "knowledgeArticles" | "employeeProfiles"> & {
+type MockDbV3 = Omit<
+  MockDbV8,
+  "schema" | "knowledgeArticles" | "employeeProfiles" | "faculties" | "branches" | "hrAssignments"
+> & {
   schema: 3;
   knowledgeArticles: KnowledgeArticleV3[];
 };
@@ -303,12 +365,228 @@ function assessmentFromLegacy(entry: WorkEntry, submission: Submission): Assessm
   };
 }
 
+const SAMPLE_FACULTIES: Faculty[] = [
+  { id: "fac_sci", code: "SCI", name: "คณะวิทยาศาสตร์ (ข้อมูลจำลอง)" },
+  { id: "fac_eng", code: "ENG", name: "คณะวิศวกรรมศาสตร์ (ข้อมูลจำลอง)" },
+];
+
+const SAMPLE_BRANCHES: Branch[] = [
+  {
+    id: "br_cs",
+    facultyId: "fac_sci",
+    code: "CS",
+    name: "สาขาวิชาวิทยาการคอมพิวเตอร์ (ข้อมูลจำลอง)",
+  },
+  {
+    id: "br_math",
+    facultyId: "fac_sci",
+    code: "MATH",
+    name: "สาขาวิชาคณิตศาสตร์ (ข้อมูลจำลอง)",
+  },
+  {
+    id: "br_stat",
+    facultyId: "fac_sci",
+    code: "STAT",
+    name: "สาขาวิชาสถิติ (ข้อมูลจำลอง)",
+  },
+  {
+    id: "br_ce",
+    facultyId: "fac_eng",
+    code: "CE",
+    name: "สาขาวิชาวิศวกรรมคอมพิวเตอร์ (ข้อมูลจำลอง)",
+  },
+];
+
+const SEED_PROFILE_ORG_MAP: Record<
+  Id,
+  { facultyId: Id; branchId: Id; personnelCategory: PersonnelCategory; employmentType: string }
+> = {
+  u_p1: {
+    facultyId: "fac_sci",
+    branchId: "br_cs",
+    personnelCategory: "academic",
+    employmentType: "สายวิชาการ (ข้อมูลจำลอง)",
+  },
+  u_p2: {
+    facultyId: "fac_sci",
+    branchId: "br_cs",
+    personnelCategory: "academic",
+    employmentType: "สายวิชาการ (ข้อมูลจำลอง)",
+  },
+  u_p3: {
+    facultyId: "fac_sci",
+    branchId: "br_math",
+    personnelCategory: "academic",
+    employmentType: "สายวิชาการ (ข้อมูลจำลอง)",
+  },
+  u_p4: {
+    facultyId: "fac_sci",
+    branchId: "br_stat",
+    personnelCategory: "academic",
+    employmentType: "สายวิชาการ (ข้อมูลจำลอง)",
+  },
+  u_p5: {
+    facultyId: "fac_sci",
+    branchId: "br_math",
+    personnelCategory: "academic",
+    employmentType: "สายวิชาการ (ข้อมูลจำลอง)",
+  },
+  u_p6: {
+    facultyId: "fac_sci",
+    branchId: "br_stat",
+    personnelCategory: "support",
+    employmentType: "สายสนับสนุน (ข้อมูลจำลอง)",
+  },
+};
+
+function resolveOrgMapping(
+  userId: Id,
+  facultiesById: Map<Id, Faculty>,
+  branchesById: Map<Id, Branch>,
+): {
+  facultyId: Id | null;
+  facultyName: string | null;
+  branchId: Id | null;
+  branchName: string | null;
+  personnelCategory: PersonnelCategory;
+} {
+  const mapped = SEED_PROFILE_ORG_MAP[userId];
+  if (!mapped) {
+    return {
+      facultyId: null,
+      facultyName: null,
+      branchId: null,
+      branchName: null,
+      personnelCategory: "academic",
+    };
+  }
+  const faculty = facultiesById.get(mapped.facultyId);
+  const branch = branchesById.get(mapped.branchId);
+  return {
+    facultyId: faculty?.id ?? null,
+    facultyName: faculty?.name ?? null,
+    branchId: branch?.id ?? null,
+    branchName: branch?.name ?? null,
+    personnelCategory: mapped.personnelCategory,
+  };
+}
+
 export function migrateMockDb(input: unknown): MockDb {
   assert(isRecord(input), "ไม่สามารถอ่านฐานข้อมูลได้: รูปแบบ root ไม่ถูกต้อง");
-  if (input["schema"] === 6) {
+  if (input["schema"] === 9) {
     const compatible = structuredClone(input);
     validateMockDb(compatible);
     return compatible;
+  }
+  if (input["schema"] === 8) {
+    const compatible = structuredClone(input) as MockDbV8;
+    assertArray(compatible.periods, "periods");
+    const periodRosters = compatible.periodRosters ? structuredClone(compatible.periodRosters) : [];
+    assertArray(periodRosters, "periodRosters");
+    const upgraded: MockDb = {
+      ...compatible,
+      schema: 9 as const,
+      periods: compatible.periods.map((period, index) => {
+        assert(isRecord(period), `ฐานข้อมูลไม่ถูกต้อง: periods[${index}]`);
+        return {
+          ...period,
+          eligiblePersonnelCategories:
+            period.eligiblePersonnelCategories ?? (["academic"] as PersonnelCategory[]),
+        };
+      }),
+      periodRosters,
+    };
+    validateMockDb(upgraded);
+    return upgraded;
+  }
+  if (input["schema"] === 7) {
+    const compatible = structuredClone(input) as MockDbV7;
+    assertArray(compatible.users, "users");
+    assertArray(compatible.faculties, "faculties");
+    const hrAssignments = compatible.hrAssignments ? structuredClone(compatible.hrAssignments) : [];
+    assertArray(hrAssignments, "hrAssignments");
+    const upgraded: MockDbV8 = {
+      ...compatible,
+      schema: 8 as const,
+      hrAssignments,
+    };
+    return migrateMockDb(upgraded);
+  }
+  if (input["schema"] === 6) {
+    const compatible = structuredClone(input) as MockDbV6;
+    assertArray(compatible.employeeProfiles, "employeeProfiles");
+    assertArray(compatible.submissions, "submissions");
+    const faculties = structuredClone(compatible.faculties ?? SAMPLE_FACULTIES);
+    const branches = structuredClone(compatible.branches ?? SAMPLE_BRANCHES);
+    assertArray(faculties, "faculties");
+    assertArray(branches, "branches");
+    const facultiesById = new Map(faculties.map((item) => [item.id, item]));
+    const branchesById = new Map(branches.map((item) => [item.id, item]));
+
+    const upgraded: MockDbV7 = {
+      ...compatible,
+      schema: 7 as const,
+      faculties,
+      branches,
+      employeeProfiles: compatible.employeeProfiles.map((profile, index) => {
+        assert(isRecord(profile), `ฐานข้อมูลไม่ถูกต้อง: employeeProfiles[${index}]`);
+        assertString(profile["userId"], `employeeProfiles[${index}].userId`);
+        const hasExistingFaculty = "facultyId" in profile && profile["facultyId"] !== undefined;
+        if (hasExistingFaculty) {
+          const facultyId = profile.facultyId ?? null;
+          const branchId = profile.branchId ?? null;
+          return {
+            ...profile,
+            facultyId,
+            facultyName:
+              profile.facultyName ??
+              (facultyId ? (facultiesById.get(facultyId)?.name ?? null) : null),
+            branchId,
+            branchName:
+              profile.branchName ?? (branchId ? (branchesById.get(branchId)?.name ?? null) : null),
+            personnelCategory: profile.personnelCategory ?? "academic",
+          };
+        }
+        const mapped = resolveOrgMapping(profile.userId, facultiesById, branchesById);
+        return {
+          ...profile,
+          facultyId: mapped.facultyId,
+          facultyName: mapped.facultyName,
+          branchId: mapped.branchId,
+          branchName: mapped.branchName,
+          personnelCategory: profile.personnelCategory ?? mapped.personnelCategory,
+        };
+      }),
+      submissions: compatible.submissions.map((submission, index) => {
+        assert(isRecord(submission), `ฐานข้อมูลไม่ถูกต้อง: submissions[${index}]`);
+        const snapshot = submission.assessmentProfileSnapshot ?? null;
+        if (snapshot === null) {
+          return { ...submission, assessmentProfileSnapshot: null };
+        }
+        assert(isRecord(snapshot), `assessment profile snapshot ไม่ถูกต้อง: ${submission.id}`);
+        assertString(
+          snapshot["position"],
+          `submissions[${index}].assessmentProfileSnapshot.position`,
+        );
+        assertString(
+          snapshot["facultyOrUnit"],
+          `submissions[${index}].assessmentProfileSnapshot.facultyOrUnit`,
+        );
+        return {
+          ...submission,
+          assessmentProfileSnapshot: {
+            position: snapshot.position,
+            facultyOrUnit: snapshot.facultyOrUnit,
+            facultyId: snapshot.facultyId ?? null,
+            facultyName: snapshot.facultyName ?? null,
+            branchId: snapshot.branchId ?? null,
+            branchName: snapshot.branchName ?? null,
+            personnelCategory: snapshot.personnelCategory ?? null,
+          },
+        };
+      }),
+    };
+    return migrateMockDb(upgraded);
   }
   if (input["schema"] === 5) {
     const compatible = structuredClone(input) as MockDbV5;
@@ -324,7 +602,7 @@ export function migrateMockDb(input: unknown): MockDb {
     const missingProfiles = buildSampleEmployeeProfiles(compatible.users).filter(
       (profile) => !existingProfileUsers.has(profile.userId),
     );
-    const upgraded = {
+    const upgraded: MockDbV6 = {
       ...compatible,
       schema: 6 as const,
       employeeProfiles: [...existingProfiles, ...missingProfiles],
@@ -333,8 +611,7 @@ export function migrateMockDb(input: unknown): MockDb {
         assessmentProfileSnapshot: submission.assessmentProfileSnapshot ?? null,
       })),
     };
-    validateMockDb(upgraded);
-    return upgraded;
+    return migrateMockDb(upgraded);
   }
   if (input["schema"] === 4) {
     const compatible = structuredClone(input) as Record<string, unknown>;
@@ -455,17 +732,26 @@ export function migrateMockDb(input: unknown): MockDb {
 }
 
 function buildSampleEmployeeProfiles(users: User[]): EmployeeProfile[] {
+  const facultiesById = new Map(SAMPLE_FACULTIES.map((item) => [item.id, item]));
+  const branchesById = new Map(SAMPLE_BRANCHES.map((item) => [item.id, item]));
   return users
     .filter((user) => user.role === "personnel")
     .map((user, index) => {
       const sampleId = String(index + 1).padStart(2, "0");
+      const mapped = resolveOrgMapping(user.id, facultiesById, branchesById);
+      const seedOrg = SEED_PROFILE_ORG_MAP[user.id];
       return {
         userId: user.id,
         employeeId: `EMP-SAMPLE-${sampleId}`,
         fullName: `บุคลากรตัวอย่าง ${sampleId}`,
         position: "อาจารย์ (ข้อมูลจำลอง)",
         facultyOrUnit: `หน่วยงานตัวอย่าง ${sampleId}`,
-        employmentType: "สายวิชาการ (ข้อมูลจำลอง)",
+        facultyId: mapped.facultyId,
+        facultyName: mapped.facultyName,
+        branchId: mapped.branchId,
+        branchName: mapped.branchName,
+        personnelCategory: mapped.personnelCategory,
+        employmentType: seedOrg?.employmentType ?? "สายวิชาการ (ข้อมูลจำลอง)",
         startDate: "2020-01-01",
         employmentStatus: "ปฏิบัติงาน (ข้อมูลจำลอง)",
         email: `employee-${sampleId}@example.test`,
@@ -518,11 +804,15 @@ function assertRichTextDocument(value: unknown, field: string): void {
 }
 
 export function validateMockDb(value: unknown): asserts value is MockDb {
-  assert(isRecord(value) && value["schema"] === 6, "ฐานข้อมูล V6 ไม่ถูกต้อง");
+  assert(isRecord(value) && value["schema"] === 9, "ฐานข้อมูล V9 ไม่ถูกต้อง");
   for (const field of [
     "users",
+    "faculties",
+    "branches",
     "employeeProfiles",
+    "hrAssignments",
     "periods",
+    "periodRosters",
     "versions",
     "nodes",
     "submissions",
@@ -566,13 +856,34 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
       (period.publishedAt === null) === (period.publishedBy === null),
       `ฐานข้อมูลไม่ถูกต้อง: periods[${index}] publication metadata must be paired`,
     );
+    assertArray(
+      period.eligiblePersonnelCategories,
+      `periods[${index}].eligiblePersonnelCategories`,
+    );
+    assert(
+      period.eligiblePersonnelCategories.length > 0,
+      `periods[${index}].eligiblePersonnelCategories ต้องมีอย่างน้อย 1 ประเภท`,
+    );
+    const seenCategories = new Set<string>();
+    for (const category of period.eligiblePersonnelCategories) {
+      assert(
+        category === "academic" || category === "support",
+        `periods[${index}].eligiblePersonnelCategories ไม่ถูกต้อง`,
+      );
+      assert(!seenCategories.has(category), `periods[${index}].eligiblePersonnelCategories ซ้ำกัน`);
+      seenCategories.add(category);
+    }
   });
   assertIds(db.users, "users");
+  assertIds(db.faculties, "faculties");
+  assertIds(db.branches, "branches");
+  assertIds(db.hrAssignments, "hrAssignments");
   assertIds(
     db.employeeProfiles.map((profile) => ({ id: profile.employeeId })),
     "employeeProfiles",
   );
   assertIds(db.periods, "periods");
+  assertIds(db.periodRosters, "periodRosters");
   assertIds(db.versions, "versions");
   assertIds(db.nodes, "nodes");
   assertIds(db.submissions, "submissions");
@@ -589,6 +900,35 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
 
   const submissions = new Map(db.submissions.map((item) => [item.id, item]));
   const usersById = new Map(db.users.map((user) => [user.id, user]));
+  const facultiesById = new Map<Id, Faculty>();
+  const facultyCodes = new Set<string>();
+  for (const faculty of db.faculties) {
+    assert(isRecord(faculty), "ฐานข้อมูลไม่ถูกต้อง: faculties");
+    assertString(faculty.id, "faculties.id");
+    assertString(faculty.code, `faculties.${faculty.id}.code`);
+    assertString(faculty.name, `faculties.${faculty.id}.name`);
+    assert(faculty.code.trim().length > 0, `รหัสคณะว่าง: ${faculty.id}`);
+    assert(faculty.name.trim().length > 0, `ชื่อคณะว่าง: ${faculty.id}`);
+    assert(!facultyCodes.has(faculty.code), `พบรหัสคณะซ้ำ: ${faculty.code}`);
+    facultyCodes.add(faculty.code);
+    facultiesById.set(faculty.id, faculty);
+  }
+  const branchesById = new Map<Id, Branch>();
+  const branchCodes = new Set<string>();
+  for (const branch of db.branches) {
+    assert(isRecord(branch), "ฐานข้อมูลไม่ถูกต้อง: branches");
+    assertString(branch.id, "branches.id");
+    assertString(branch.facultyId, `branches.${branch.id}.facultyId`);
+    assertString(branch.code, `branches.${branch.id}.code`);
+    assertString(branch.name, `branches.${branch.id}.name`);
+    assert(branch.code.trim().length > 0, `รหัสสาขาว่าง: ${branch.id}`);
+    assert(branch.name.trim().length > 0, `ชื่อสาขาว่าง: ${branch.id}`);
+    assert(!branchCodes.has(branch.code), `พบรหัสสาขาซ้ำ: ${branch.code}`);
+    branchCodes.add(branch.code);
+    assert(facultiesById.has(branch.facultyId), `ไม่พบคณะของสาขา: ${branch.id}`);
+    branchesById.set(branch.id, branch);
+  }
+
   const profileUserIds = new Set<Id>();
   for (const profile of db.employeeProfiles) {
     assert(isRecord(profile), `ฐานข้อมูลไม่ถูกต้อง: employeeProfiles`);
@@ -612,7 +952,149 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
     ] as const) {
       assertString(profile[field], `employeeProfiles.${field}`);
     }
+    assertNullableString(profile.facultyId, `employeeProfiles.${profile.userId}.facultyId`);
+    assertNullableString(profile.facultyName, `employeeProfiles.${profile.userId}.facultyName`);
+    assertNullableString(profile.branchId, `employeeProfiles.${profile.userId}.branchId`);
+    assertNullableString(profile.branchName, `employeeProfiles.${profile.userId}.branchName`);
+    assert(
+      profile.personnelCategory === "academic" || profile.personnelCategory === "support",
+      `personnelCategory ไม่ถูกต้อง: ${profile.userId}`,
+    );
+    if (profile.facultyId !== null) {
+      assert(
+        facultiesById.has(profile.facultyId),
+        `ไม่พบคณะของ employee profile: ${profile.userId}`,
+      );
+      assert(
+        typeof profile.facultyName === "string" && profile.facultyName.trim().length > 0,
+        `facultyName ไม่ถูกต้อง: ${profile.userId}`,
+      );
+    }
+    if (profile.branchId !== null) {
+      const branch = branchesById.get(profile.branchId);
+      assert(branch, `ไม่พบสาขาของ employee profile: ${profile.userId}`);
+      assert(
+        profile.facultyId !== null && branch.facultyId === profile.facultyId,
+        `branchId ไม่ตรงกับ facultyId ของ employee profile: ${profile.userId}`,
+      );
+      assert(
+        typeof profile.branchName === "string" && profile.branchName.trim().length > 0,
+        `branchName ไม่ถูกต้อง: ${profile.userId}`,
+      );
+    }
   }
+  const activeHrAssignments = new Set<string>();
+  for (const assignment of db.hrAssignments) {
+    assert(isRecord(assignment), "ฐานข้อมูลไม่ถูกต้อง: hrAssignments");
+    assertString(assignment.id, "hrAssignments.id");
+    assertString(assignment.userId, `hrAssignments.${assignment.id}.userId`);
+    assertString(assignment.facultyId, `hrAssignments.${assignment.id}.facultyId`);
+    assertString(assignment.assignedBy, `hrAssignments.${assignment.id}.assignedBy`);
+    assertString(assignment.assignedAt, `hrAssignments.${assignment.id}.assignedAt`);
+    assert(usersById.has(assignment.userId), `ไม่พบผู้ใช้ของสิทธิ์ HR: ${assignment.id}`);
+    assert(facultiesById.has(assignment.facultyId), `ไม่พบคณะของสิทธิ์ HR: ${assignment.id}`);
+    assert(usersById.has(assignment.assignedBy), `ไม่พบผู้มอบสิทธิ์ HR: ${assignment.id}`);
+    assert(
+      assignment.status === "active" || assignment.status === "revoked",
+      `สถานะสิทธิ์ HR ไม่ถูกต้อง: ${assignment.id}`,
+    );
+    if (assignment.status === "active") {
+      assert(
+        assignment.revokedBy === null && assignment.revokedAt === null,
+        `สิทธิ์ HR ที่ใช้งานอยู่ต้องไม่มีข้อมูลยกเลิก: ${assignment.id}`,
+      );
+      const key = `${assignment.userId}:${assignment.facultyId}`;
+      assert(!activeHrAssignments.has(key), `พบสิทธิ์ HR ซ้ำในคณะเดียวกัน: ${key}`);
+      activeHrAssignments.add(key);
+    } else {
+      assertString(assignment.revokedBy, `hrAssignments.${assignment.id}.revokedBy`);
+      assertString(assignment.revokedAt, `hrAssignments.${assignment.id}.revokedAt`);
+      assert(usersById.has(assignment.revokedBy), `ไม่พบผู้ยกเลิกสิทธิ์ HR: ${assignment.id}`);
+    }
+  }
+
+  const periodsById = new Map(db.periods.map((period) => [period.id, period]));
+  const rosterPeriodIds = new Set<Id>();
+  for (const roster of db.periodRosters) {
+    assert(isRecord(roster), "ฐานข้อมูลไม่ถูกต้อง: periodRosters");
+    assertString(roster.id, "periodRosters.id");
+    assertString(roster.periodId, `periodRosters.${roster.id}.periodId`);
+    assert(periodsById.has(roster.periodId), `ไม่พบรอบการประเมินของ roster: ${roster.id}`);
+    assert(!rosterPeriodIds.has(roster.periodId), `พบ roster ซ้ำในรอบ: ${roster.periodId}`);
+    rosterPeriodIds.add(roster.periodId);
+    assertString(roster.generatedAt, `periodRosters.${roster.id}.generatedAt`);
+    assertString(roster.generatedBy, `periodRosters.${roster.id}.generatedBy`);
+    assert(usersById.has(roster.generatedBy), `ไม่พบผู้สร้าง roster: ${roster.id}`);
+    assert(
+      roster.status === "draft" || roster.status === "confirmed",
+      `สถานะ roster ไม่ถูกต้อง: ${roster.id}`,
+    );
+    if (roster.status === "draft") {
+      assert(
+        roster.confirmedAt === null && roster.confirmedBy === null,
+        `draft roster ต้องไม่มีข้อมูลยืนยัน: ${roster.id}`,
+      );
+    } else {
+      assertString(roster.confirmedAt, `periodRosters.${roster.id}.confirmedAt`);
+      assert(roster.confirmedAt.trim().length > 0, `confirmedAt ว่าง: ${roster.id}`);
+      assertString(roster.confirmedBy, `periodRosters.${roster.id}.confirmedBy`);
+      assert(usersById.has(roster.confirmedBy), `ไม่พบผู้ยืนยัน roster: ${roster.id}`);
+    }
+    assertArray(roster.entries, `periodRosters.${roster.id}.entries`);
+    const rosterUsers = new Set<Id>();
+    for (const entry of roster.entries) {
+      assert(isRecord(entry), `ฐานข้อมูลไม่ถูกต้อง: periodRosters.${roster.id}.entries`);
+      assertString(entry.userId, `periodRosters.${roster.id}.entries.userId`);
+      assert(usersById.has(entry.userId), `ไม่พบผู้ใช้ใน roster: ${entry.userId}`);
+      assert(!rosterUsers.has(entry.userId), `พบผู้ใช้ซ้ำใน roster: ${entry.userId}`);
+      rosterUsers.add(entry.userId);
+      assertString(entry.employeeId, `periodRosters.${roster.id}.entries.employeeId`);
+      assertString(entry.fullName, `periodRosters.${roster.id}.entries.fullName`);
+      assertString(entry.adjustmentReason, `periodRosters.${roster.id}.entries.adjustmentReason`);
+      assertNullableString(entry.facultyId, `periodRosters.${roster.id}.entries.facultyId`);
+      assertNullableString(entry.facultyName, `periodRosters.${roster.id}.entries.facultyName`);
+      assertNullableString(entry.branchId, `periodRosters.${roster.id}.entries.branchId`);
+      assertNullableString(entry.branchName, `periodRosters.${roster.id}.entries.branchName`);
+      assert(
+        entry.personnelCategory === "academic" || entry.personnelCategory === "support",
+        `personnelCategory ใน roster ไม่ถูกต้อง: ${entry.userId}`,
+      );
+      assert(typeof entry.included === "boolean", `included ใน roster ไม่ถูกต้อง: ${entry.userId}`);
+      assert(
+        entry.source === "auto" || entry.source === "manual",
+        `source ใน roster ไม่ถูกต้อง: ${entry.userId}`,
+      );
+      assertNullableString(entry.adjustedBy, `periodRosters.${roster.id}.entries.adjustedBy`);
+      assertNullableString(entry.adjustedAt, `periodRosters.${roster.id}.entries.adjustedAt`);
+      assert(
+        (entry.adjustedBy === null) === (entry.adjustedAt === null),
+        `ข้อมูลการปรับ roster ต้องคู่กัน: ${entry.userId}`,
+      );
+      if (entry.adjustedBy !== null) {
+        assert(usersById.has(entry.adjustedBy), `ไม่พบผู้ปรับ roster: ${entry.adjustedBy}`);
+      }
+      if (entry.facultyId !== null) {
+        assert(facultiesById.has(entry.facultyId), `ไม่พบคณะใน roster: ${entry.userId}`);
+        assert(
+          typeof entry.facultyName === "string" && entry.facultyName.trim().length > 0,
+          `facultyName ใน roster ไม่ถูกต้อง: ${entry.userId}`,
+        );
+      }
+      if (entry.branchId !== null) {
+        const branch = branchesById.get(entry.branchId);
+        assert(branch, `ไม่พบสาขาใน roster: ${entry.userId}`);
+        assert(
+          entry.facultyId !== null && branch.facultyId === entry.facultyId,
+          `branchId ใน roster ไม่ตรงกับ facultyId: ${entry.userId}`,
+        );
+        assert(
+          typeof entry.branchName === "string" && entry.branchName.trim().length > 0,
+          `branchName ใน roster ไม่ถูกต้อง: ${entry.userId}`,
+        );
+      }
+    }
+  }
+
   for (const submission of db.submissions) {
     const snapshot = submission.assessmentProfileSnapshot;
     assert(
@@ -620,7 +1102,14 @@ export function validateMockDb(value: unknown): asserts value is MockDb {
         (snapshot === null ||
           (isRecord(snapshot) &&
             typeof snapshot["position"] === "string" &&
-            typeof snapshot["facultyOrUnit"] === "string")),
+            typeof snapshot["facultyOrUnit"] === "string" &&
+            (snapshot["facultyId"] === null || typeof snapshot["facultyId"] === "string") &&
+            (snapshot["facultyName"] === null || typeof snapshot["facultyName"] === "string") &&
+            (snapshot["branchId"] === null || typeof snapshot["branchId"] === "string") &&
+            (snapshot["branchName"] === null || typeof snapshot["branchName"] === "string") &&
+            (snapshot["personnelCategory"] === null ||
+              snapshot["personnelCategory"] === "academic" ||
+              snapshot["personnelCategory"] === "support"))),
       `assessment profile snapshot ไม่ถูกต้อง: ${submission.id}`,
     );
   }
@@ -999,10 +1488,14 @@ export function persistMockDb(
   }
 
   const persisted: MockDb = {
-    schema: 6,
+    schema: 9,
     users: structuredClone(runtime.users),
+    faculties: structuredClone(runtime.faculties),
+    branches: structuredClone(runtime.branches),
     employeeProfiles: structuredClone(runtime.employeeProfiles),
+    hrAssignments: structuredClone(runtime.hrAssignments),
     periods: structuredClone(runtime.periods),
+    periodRosters: structuredClone(runtime.periodRosters),
     versions: structuredClone(runtime.versions),
     nodes: structuredClone(runtime.nodes),
     submissions: structuredClone(runtime.submissions),

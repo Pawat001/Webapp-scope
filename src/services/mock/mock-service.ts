@@ -26,8 +26,12 @@ import type {
   EntryDecision,
   EvidenceAssessment,
   EvidenceAssessmentStatus,
+  HrFacultyAssignment,
   Id,
+  PeriodRoster,
+  PeriodRosterEntry,
   PeriodStatus,
+  PersonnelCategory,
   ReviewEvent,
   Role,
   User,
@@ -157,6 +161,27 @@ function maximumConfiguredScore(nodes: AssessmentNode[]): number | null {
   return Number.isFinite(total) ? Math.round(total * 100) / 100 : null;
 }
 
+const ACTIVE_EMPLOYMENT_STATUSES = new Set(["ปฏิบัติงาน", "ปฏิบัติงาน (ข้อมูลจำลอง)"]);
+
+function isActiveEmploymentStatus(status: string): boolean {
+  return ACTIVE_EMPLOYMENT_STATUSES.has(status.trim());
+}
+
+function normalizeEligibleCategories(categories?: PersonnelCategory[]): PersonnelCategory[] {
+  if (!categories) return ["academic"];
+  if (!Array.isArray(categories) || categories.length === 0) {
+    throw new ServiceError("VALIDATION", "กรุณาระบุกลุ่มบุคลากรที่มีสิทธิ์อย่างน้อย 1 ประเภท");
+  }
+  const unique: PersonnelCategory[] = [];
+  for (const category of categories) {
+    if (category !== "academic" && category !== "support") {
+      throw new ServiceError("VALIDATION", "กลุ่มบุคลากรที่มีสิทธิ์ไม่ถูกต้อง");
+    }
+    if (!unique.includes(category)) unique.push(category);
+  }
+  return unique;
+}
+
 /** Admin-only reset helper for prototype storage; never exposed on AssessmentService. */
 export async function resetMockService(service: AssessmentService): Promise<void> {
   const resetter = serviceResetters.get(service);
@@ -188,7 +213,7 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
           ? (parsed as { schema?: unknown }).schema
           : undefined;
       const migrated = migrateMockDb(parsed);
-      if (schema !== 6) {
+      if (schema !== 9) {
         try {
           deps.kv.set(MOCK_DB_KEY, JSON.stringify(migrated));
         } catch {
@@ -228,6 +253,21 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
     const user = actor();
     if (!roles.includes(user.role)) throw new ServiceError("FORBIDDEN", "ท่านไม่มีสิทธิ์ดำเนินการนี้");
     return user;
+  };
+  const activeHrAssignmentsForUser = (userId: Id): HrFacultyAssignment[] =>
+    db().hrAssignments.filter(
+      (assignment) => assignment.userId === userId && assignment.status === "active",
+    );
+  const requireHrFacultyScope = (facultyId: Id) => {
+    const user = actor();
+    const faculty = find(db().faculties, facultyId, "คณะ");
+    const assignment = activeHrAssignmentsForUser(user.id).find(
+      (item) => item.facultyId === faculty.id,
+    );
+    if (!assignment) {
+      throw new ServiceError("FORBIDDEN", "ท่านไม่มีสิทธิ์ HR สำหรับคณะนี้");
+    }
+    return { user, faculty, assignment };
   };
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
@@ -829,6 +869,110 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
       });
     },
 
+    // ---- Organization & HR Scope ----
+    async listFaculties() {
+      await wait();
+      requireRole("admin");
+      return copy(db().faculties);
+    },
+    async listHrAssignments() {
+      await wait();
+      requireRole("admin");
+      return copy(db().hrAssignments).sort((a, b) => b.assignedAt.localeCompare(a.assignedAt));
+    },
+    async assignHrFaculty(input) {
+      await wait();
+      const admin = requireRole("admin");
+      const data = db();
+      const user = find(data.users, input.userId, "ผู้ใช้");
+      const faculty = find(data.faculties, input.facultyId, "คณะ");
+      const duplicate = data.hrAssignments.find(
+        (item) =>
+          item.userId === user.id && item.facultyId === faculty.id && item.status === "active",
+      );
+      if (duplicate) {
+        throw new ServiceError("CONFLICT", "ผู้ใช้นี้มีสิทธิ์ HR ในคณะนี้อยู่แล้ว");
+      }
+      const assignment: HrFacultyAssignment = {
+        id: newId("hr"),
+        userId: user.id,
+        facultyId: faculty.id,
+        assignedBy: admin.id,
+        assignedAt: iso(),
+        status: "active",
+        revokedBy: null,
+        revokedAt: null,
+      };
+      data.hrAssignments.push(assignment);
+      audit("submission", `มอบสิทธิ์ HR คณะ ${faculty.name} ให้ ${user.name}`, {
+        action: "hr.assign",
+        targetType: "hr_assignment",
+        targetId: assignment.id,
+      });
+      commit();
+      return copy(assignment);
+    },
+    async revokeHrFaculty(assignmentId) {
+      await wait();
+      const admin = requireRole("admin");
+      const data = db();
+      const assignment = find(data.hrAssignments, assignmentId, "สิทธิ์ HR");
+      if (assignment.status === "revoked") {
+        throw new ServiceError("CONFLICT", "สิทธิ์ HR นี้ถูกยกเลิกแล้ว");
+      }
+      assignment.status = "revoked";
+      assignment.revokedBy = admin.id;
+      assignment.revokedAt = iso();
+      const user = data.users.find((item) => item.id === assignment.userId);
+      const faculty = data.faculties.find((item) => item.id === assignment.facultyId);
+      audit(
+        "submission",
+        `ยกเลิกสิทธิ์ HR คณะ ${faculty?.name ?? assignment.facultyId} ของ ${user?.name ?? assignment.userId}`,
+        {
+          action: "hr.revoke",
+          targetType: "hr_assignment",
+          targetId: assignment.id,
+        },
+      );
+      commit();
+      return copy(assignment);
+    },
+    async getMyHrScope() {
+      await wait();
+      const me = actor();
+      const assignments = activeHrAssignmentsForUser(me.id);
+      const facultyIds = new Set(assignments.map((item) => item.facultyId));
+      const faculties = db().faculties.filter((faculty) => facultyIds.has(faculty.id));
+      return copy({
+        hasHrAccess: assignments.length > 0,
+        faculties,
+        assignments,
+      });
+    },
+    async listHrFacultyAcademicPersonnel(facultyId) {
+      await wait();
+      requireHrFacultyScope(facultyId);
+      return copy(
+        db()
+          .employeeProfiles.filter(
+            (profile) =>
+              profile.facultyId === facultyId && profile.personnelCategory === "academic",
+          )
+          .map((profile) => ({
+            userId: profile.userId,
+            employeeId: profile.employeeId,
+            fullName: profile.fullName,
+            position: profile.position,
+            facultyId: profile.facultyId,
+            facultyName: profile.facultyName,
+            branchId: profile.branchId,
+            branchName: profile.branchName,
+            personnelCategory: profile.personnelCategory,
+            employmentStatus: profile.employmentStatus,
+          })),
+      );
+    },
+
     // ---- Rounds ----
     async listPeriods() {
       await wait();
@@ -839,11 +983,15 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
       await wait();
       requireRole("admin");
       const valid = validatePeriodInput(input);
+      const eligiblePersonnelCategories = normalizeEligibleCategories(
+        input.eligiblePersonnelCategories,
+      );
       find(db().versions, valid.versionId, "ฉบับเกณฑ์");
       const period = {
         id: newId("per"),
         status: "upcoming" as const,
         ...valid,
+        eligiblePersonnelCategories,
         publishedAt: null,
         publishedBy: null,
       };
@@ -863,6 +1011,19 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
       const period = find(db().periods, id, "รอบการประเมิน");
       if (period.status === "closed")
         throw new ServiceError("CONFLICT", "รอบการประเมินที่ปิดแล้วแก้ไขไม่ได้");
+      if (input.eligiblePersonnelCategories !== undefined) {
+        const nextCategories = normalizeEligibleCategories(input.eligiblePersonnelCategories);
+        const confirmedRoster = db().periodRosters.find(
+          (item) => item.periodId === id && item.status === "confirmed",
+        );
+        const categoriesChanged =
+          nextCategories.length !== period.eligiblePersonnelCategories.length ||
+          nextCategories.some((item, index) => item !== period.eligiblePersonnelCategories[index]);
+        if (confirmedRoster && categoriesChanged) {
+          throw new ServiceError("CONFLICT", "ยืนยันรายชื่อผู้มีสิทธิ์ประเมินแล้ว จึงเปลี่ยนกลุ่มบุคลากรที่มีสิทธิ์ไม่ได้");
+        }
+        period.eligiblePersonnelCategories = nextCategories;
+      }
       if (valid.versionId !== period.versionId) {
         if (db().submissions.some((s) => s.periodId === id)) {
           throw new ServiceError("CONFLICT", "มีแบบประเมินในรอบนี้แล้ว จึงเปลี่ยนฉบับเกณฑ์ไม่ได้");
@@ -890,6 +1051,12 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
       }
       const period = find(db().periods, id, "รอบการประเมิน");
       const previousStatus = period.status;
+      if (previousStatus === "upcoming" && status === "open") {
+        const roster = db().periodRosters.find((item) => item.periodId === id);
+        if (!roster || roster.status !== "confirmed") {
+          throw new ServiceError("CONFLICT", "กรุณายืนยันรายชื่อผู้มีสิทธิ์ประเมิน (Period Roster) ก่อนเปิดรอบ");
+        }
+      }
       period.status = status;
       const action =
         previousStatus === "closed" && status === "open"
@@ -966,17 +1133,238 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
     async deletePeriod(id) {
       await wait();
       requireRole("admin");
-      const period = find(db().periods, id, "รอบการประเมิน");
-      if (db().submissions.some((s) => s.periodId === id)) {
+      const data = db();
+      const period = find(data.periods, id, "รอบการประเมิน");
+      if (data.submissions.some((s) => s.periodId === id)) {
         throw new ServiceError("CONFLICT", "มีแบบประเมินในรอบนี้แล้ว จึงลบไม่ได้");
       }
-      db().periods = db().periods.filter((p) => p.id !== id);
+      data.periods = data.periods.filter((p) => p.id !== id);
+      data.periodRosters = data.periodRosters.filter((r) => r.periodId !== id);
       audit("period", `ลบรอบการประเมิน ${period.name}`, {
         action: "period.delete",
         targetType: "period",
         targetId: period.id,
       });
       commit();
+    },
+
+    // ---- Period Roster ----
+    async getPeriodRoster(periodId) {
+      await wait();
+      requireRole("admin");
+      find(db().periods, periodId, "รอบการประเมิน");
+      const roster = db().periodRosters.find((item) => item.periodId === periodId) ?? null;
+      return copy(roster);
+    },
+    async generatePeriodRoster(periodId) {
+      await wait();
+      const admin = requireRole("admin");
+      const data = db();
+      const period = find(data.periods, periodId, "รอบการประเมิน");
+      if (data.periodRosters.some((item) => item.periodId === periodId)) {
+        throw new ServiceError("CONFLICT", "รอบนี้มีรายชื่อผู้มีสิทธิ์ประเมินแล้ว");
+      }
+      const entries: PeriodRosterEntry[] = data.employeeProfiles
+        .filter(
+          (profile) =>
+            period.eligiblePersonnelCategories.includes(profile.personnelCategory) &&
+            isActiveEmploymentStatus(profile.employmentStatus),
+        )
+        .map((profile) => ({
+          userId: profile.userId,
+          employeeId: profile.employeeId,
+          fullName: profile.fullName,
+          facultyId: profile.facultyId,
+          facultyName: profile.facultyName,
+          branchId: profile.branchId,
+          branchName: profile.branchName,
+          personnelCategory: profile.personnelCategory,
+          included: true,
+          source: "auto",
+          adjustmentReason: "",
+          adjustedBy: null,
+          adjustedAt: null,
+        }));
+      const roster: PeriodRoster = {
+        id: newId("ros"),
+        periodId,
+        status: "draft",
+        generatedAt: iso(),
+        generatedBy: admin.id,
+        confirmedAt: null,
+        confirmedBy: null,
+        entries,
+      };
+      data.periodRosters.push(roster);
+      audit("period", `สร้างรายชื่อผู้มีสิทธิ์ประเมินรอบ ${period.name} (${entries.length} คน)`, {
+        action: "roster.generate",
+        targetType: "period_roster",
+        targetId: roster.id,
+      });
+      commit();
+      return copy(roster);
+    },
+    async refreshPeriodRoster(periodId) {
+      await wait();
+      requireRole("admin");
+      const data = db();
+      const period = find(data.periods, periodId, "รอบการประเมิน");
+      const roster = data.periodRosters.find((item) => item.periodId === periodId);
+      if (!roster) throw new ServiceError("NOT_FOUND", "ไม่พบรายชื่อผู้มีสิทธิ์ประเมินของรอบนี้");
+      if (roster.status === "confirmed") {
+        throw new ServiceError("CONFLICT", "ยืนยันรายชื่อผู้มีสิทธิ์ประเมินแล้ว ไม่สามารถรีเฟรชได้");
+      }
+      const existingByUser = new Map(roster.entries.map((entry) => [entry.userId, entry]));
+      const nextEntries: PeriodRosterEntry[] = [];
+      const seenUsers = new Set<Id>();
+
+      for (const profile of data.employeeProfiles) {
+        const eligible =
+          period.eligiblePersonnelCategories.includes(profile.personnelCategory) &&
+          isActiveEmploymentStatus(profile.employmentStatus);
+        const existing = existingByUser.get(profile.userId);
+        if (existing) {
+          const isAdjusted =
+            existing.source === "manual" || !existing.included || existing.adjustmentReason !== "";
+          if (isAdjusted || eligible) {
+            nextEntries.push({
+              ...existing,
+              employeeId: profile.employeeId,
+              fullName: profile.fullName,
+              facultyId: profile.facultyId,
+              facultyName: profile.facultyName,
+              branchId: profile.branchId,
+              branchName: profile.branchName,
+              personnelCategory: profile.personnelCategory,
+            });
+            seenUsers.add(profile.userId);
+          }
+        } else if (eligible) {
+          nextEntries.push({
+            userId: profile.userId,
+            employeeId: profile.employeeId,
+            fullName: profile.fullName,
+            facultyId: profile.facultyId,
+            facultyName: profile.facultyName,
+            branchId: profile.branchId,
+            branchName: profile.branchName,
+            personnelCategory: profile.personnelCategory,
+            included: true,
+            source: "auto",
+            adjustmentReason: "",
+            adjustedBy: null,
+            adjustedAt: null,
+          });
+          seenUsers.add(profile.userId);
+        }
+      }
+      for (const existing of roster.entries) {
+        if (!seenUsers.has(existing.userId)) {
+          const isAdjusted =
+            existing.source === "manual" || !existing.included || existing.adjustmentReason !== "";
+          if (isAdjusted) nextEntries.push(existing);
+        }
+      }
+      roster.entries = nextEntries;
+      audit("period", `รีเฟรชรายชื่อผู้มีสิทธิ์ประเมินรอบ ${period.name}`, {
+        action: "roster.refresh",
+        targetType: "period_roster",
+        targetId: roster.id,
+      });
+      commit();
+      return copy(roster);
+    },
+    async adjustPeriodRosterEntry(periodId, input) {
+      await wait();
+      const admin = requireRole("admin");
+      const data = db();
+      const period = find(data.periods, periodId, "รอบการประเมิน");
+      const roster = data.periodRosters.find((item) => item.periodId === periodId);
+      if (!roster) throw new ServiceError("NOT_FOUND", "ไม่พบรายชื่อผู้มีสิทธิ์ประเมินของรอบนี้");
+      if (roster.status === "confirmed") {
+        throw new ServiceError("CONFLICT", "ยืนยันรายชื่อผู้มีสิทธิ์ประเมินแล้ว ไม่สามารถแก้ไขได้");
+      }
+      const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+      if (!reason) {
+        throw new ServiceError("VALIDATION", "กรุณาระบุเหตุผลในการปรับรายชื่อ");
+      }
+      const profile = data.employeeProfiles.find((item) => item.userId === input.userId);
+      if (!profile) {
+        throw new ServiceError("NOT_FOUND", "ไม่พบโปรไฟล์บุคลากรที่ต้องการปรับรายชื่อ");
+      }
+      if (input.included) {
+        if (!period.eligiblePersonnelCategories.includes(profile.personnelCategory)) {
+          throw new ServiceError("VALIDATION", "กลุ่มบุคลากรนี้ไม่อยู่ในเกณฑ์ของรอบการประเมิน");
+        }
+        if (!isActiveEmploymentStatus(profile.employmentStatus)) {
+          throw new ServiceError("VALIDATION", "บุคลากรไม่ได้อยู่ในสถานะปฏิบัติงาน");
+        }
+      }
+      const nowIso = iso();
+      const existingIndex = roster.entries.findIndex((item) => item.userId === input.userId);
+      if (existingIndex >= 0) {
+        const current = roster.entries[existingIndex]!;
+        roster.entries[existingIndex] = {
+          ...current,
+          included: input.included,
+          source: "manual",
+          adjustmentReason: reason,
+          adjustedBy: admin.id,
+          adjustedAt: nowIso,
+        };
+      } else {
+        roster.entries.push({
+          userId: profile.userId,
+          employeeId: profile.employeeId,
+          fullName: profile.fullName,
+          facultyId: profile.facultyId,
+          facultyName: profile.facultyName,
+          branchId: profile.branchId,
+          branchName: profile.branchName,
+          personnelCategory: profile.personnelCategory,
+          included: input.included,
+          source: "manual",
+          adjustmentReason: reason,
+          adjustedBy: admin.id,
+          adjustedAt: nowIso,
+        });
+      }
+      audit(
+        "period",
+        `${input.included ? "เพิ่ม" : "คัดออก"} ${profile.fullName} (${profile.userId}) ในรายชื่อรอบ ${period.name}: ${reason}`,
+        {
+          action: input.included ? "roster.include" : "roster.exclude",
+          targetType: "period_roster",
+          targetId: roster.id,
+        },
+      );
+      commit();
+      return copy(roster);
+    },
+    async confirmPeriodRoster(periodId) {
+      await wait();
+      const admin = requireRole("admin");
+      const data = db();
+      const period = find(data.periods, periodId, "รอบการประเมิน");
+      const roster = data.periodRosters.find((item) => item.periodId === periodId);
+      if (!roster) throw new ServiceError("NOT_FOUND", "ไม่พบรายชื่อผู้มีสิทธิ์ประเมินของรอบนี้");
+      if (roster.status === "confirmed") {
+        throw new ServiceError("CONFLICT", "ยืนยันรายชื่อผู้มีสิทธิ์ประเมินรอบนี้แล้ว");
+      }
+      const includedCount = roster.entries.filter((entry) => entry.included).length;
+      if (includedCount === 0) {
+        throw new ServiceError("VALIDATION", "ต้องมีผู้มีสิทธิ์ประเมินอย่างน้อย 1 คนก่อนยืนยันรายชื่อ");
+      }
+      roster.status = "confirmed";
+      roster.confirmedAt = iso();
+      roster.confirmedBy = admin.id;
+      audit("period", `ยืนยันรายชื่อผู้มีสิทธิ์ประเมินรอบ ${period.name} (${includedCount} คน)`, {
+        action: "roster.confirm",
+        targetType: "period_roster",
+        targetId: roster.id,
+      });
+      commit();
+      return copy(roster);
     },
 
     // ---- Criteria versions ----
@@ -1430,6 +1818,25 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
       if (existing) return copy(existing);
       if (!isPeriodOpenForPersonnelWrites(period.status))
         throw new ServiceError("CONFLICT", "รอบการประเมินนี้ไม่ได้เปิดให้กรอกข้อมูล");
+      const roster = data.periodRosters.find((item) => item.periodId === periodId);
+      if (roster) {
+        if (roster.status !== "confirmed") {
+          throw new ServiceError("FORBIDDEN", "รายชื่อผู้มีสิทธิ์ประเมินของรอบนี้ยังไม่ได้รับการยืนยัน");
+        }
+        const entry = roster.entries.find((item) => item.userId === userId);
+        if (
+          !entry ||
+          !entry.included ||
+          !period.eligiblePersonnelCategories.includes(entry.personnelCategory)
+        ) {
+          throw new ServiceError("FORBIDDEN", "ท่านไม่อยู่ในรายชื่อผู้มีสิทธิ์ประเมินของรอบนี้");
+        }
+      } else {
+        const profile = data.employeeProfiles.find((item) => item.userId === userId);
+        if (!profile || !period.eligiblePersonnelCategories.includes(profile.personnelCategory)) {
+          throw new ServiceError("FORBIDDEN", "กลุ่มบุคลากรของท่านไม่มีสิทธิ์ประเมินในรอบนี้");
+        }
+      }
       // The criteria version is fixed on the submission at creation time.
       const submission = {
         id: newId("sub"),
@@ -1465,6 +1872,20 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
       const { submission, period } = validateSubmissionContext(id);
       if (submission.userId !== personnel.id)
         throw new ServiceError("FORBIDDEN", "ท่านส่งได้เฉพาะแบบประเมินของตนเอง");
+      const roster = data.periodRosters.find((item) => item.periodId === period.id);
+      if (roster) {
+        if (roster.status !== "confirmed") {
+          throw new ServiceError("FORBIDDEN", "รายชื่อผู้มีสิทธิ์ประเมินของรอบนี้ยังไม่ได้รับการยืนยัน");
+        }
+        const rosterEntry = roster.entries.find((item) => item.userId === personnel.id);
+        if (
+          !rosterEntry ||
+          !rosterEntry.included ||
+          !period.eligiblePersonnelCategories.includes(rosterEntry.personnelCategory)
+        ) {
+          throw new ServiceError("FORBIDDEN", "ท่านไม่อยู่ในรายชื่อผู้มีสิทธิ์ประเมินของรอบนี้");
+        }
+      }
       if (!isPeriodOpenForPersonnelWrites(period.status)) {
         throw new ServiceError("CONFLICT", "รอบการประเมินนี้ไม่ได้เปิดรับข้อมูล จึงส่งแบบประเมินไม่ได้");
       }
@@ -1496,6 +1917,11 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
         firstSnapshot = {
           position: profile.position,
           facultyOrUnit: profile.facultyOrUnit,
+          facultyId: profile.facultyId,
+          facultyName: profile.facultyName,
+          branchId: profile.branchId,
+          branchName: profile.branchName,
+          personnelCategory: profile.personnelCategory,
         };
       }
       submission.status = to;
