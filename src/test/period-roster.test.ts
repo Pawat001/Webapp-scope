@@ -35,7 +35,7 @@ describe("Period Roster and configurable eligibility", () => {
     const roster = await service.generatePeriodRoster("per_2570_2");
     expect(roster.status).toBe("draft");
     const userIds = roster.entries.map((entry) => entry.userId);
-    expect(userIds).toEqual(["u_p1", "u_p2", "u_p3", "u_p4"]);
+    expect(userIds).toEqual(["u_p1", "u_p2", "u_p3", "u_p4", "u_p7", "u_p8"]);
     expect(userIds).not.toContain("u_p5"); // non-active status excluded
     expect(userIds).not.toContain("u_p6"); // support category excluded
   });

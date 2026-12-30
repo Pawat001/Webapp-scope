@@ -101,20 +101,20 @@ describe("Admin university-wide monitoring dashboard service", () => {
     const allView = await service.getAdminMonitoringDashboard("per_2570_2");
     expect(allView.rosterAvailability).toBe("confirmed");
     expect(allView.scopeFacultyId).toBeNull();
-    // Total included academic: u_p1, u_p2, u_p3 (fac_sci) + u_p4 (fac_eng) = 4 (u_p5 excluded, u_p6 support excluded)
+    // Included academic: u_p1, u_p2, u_p3 (fac_sci) + u_p4, u_p7, u_p8 (fac_eng).
     expect(allView.counts).toEqual({
-      eligibleCount: 4,
-      notYetSubmittedCount: 2,
+      eligibleCount: 6,
+      notYetSubmittedCount: 4,
       submittedOrUnderReviewCount: 1,
       revisionOrResubmittedCount: 0,
       approvedOrRejectedCount: 1,
-      submittedRatePercent: 50,
+      submittedRatePercent: 33,
     });
 
     const sciSummary = allView.facultySummaries.find((s) => s.facultyId === "fac_sci");
     const engSummary = allView.facultySummaries.find((s) => s.facultyId === "fac_eng");
     expect(sciSummary?.counts.eligibleCount).toBe(3);
-    expect(engSummary?.counts.eligibleCount).toBe(1);
+    expect(engSummary?.counts.eligibleCount).toBe(3);
     expect((sciSummary?.counts.eligibleCount ?? 0) + (engSummary?.counts.eligibleCount ?? 0)).toBe(
       allView.counts.eligibleCount,
     );
@@ -145,11 +145,11 @@ describe("Admin university-wide monitoring dashboard service", () => {
     await service.confirmPeriodRoster(mixedPeriod.id);
 
     const academic = await service.getAdminMonitoringDashboard(mixedPeriod.id, null, "academic");
-    expect(academic.counts.eligibleCount).toBe(5);
+    expect(academic.counts.eligibleCount).toBe(7);
     const support = await service.getAdminMonitoringDashboard(mixedPeriod.id, null, "support");
-    expect(support.counts.eligibleCount).toBe(1);
-    expect(support.rows[0]?.userId).toBe("u_p6");
+    expect(support.counts.eligibleCount).toBe(2);
+    expect(support.rows.map((row) => row.userId)).toEqual(["u_p6", "u_p9"]);
     const all = await service.getAdminMonitoringDashboard(mixedPeriod.id, null, "all");
-    expect(all.counts.eligibleCount).toBe(6);
+    expect(all.counts.eligibleCount).toBe(9);
   });
 });

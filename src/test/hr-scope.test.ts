@@ -87,7 +87,8 @@ describe("HR role assignment and faculty scope", () => {
     actorId = "u_p2";
     const multiScope = await service.getMyHrScope();
     expect(multiScope.faculties.map((f) => f.id)).toEqual(["fac_sci", "fac_eng"]);
-    await expect(service.listHrFacultyAcademicPersonnel("fac_eng")).resolves.toEqual([]);
+    const engineeringPersonnel = await service.listHrFacultyAcademicPersonnel("fac_eng");
+    expect(engineeringPersonnel.map((person) => person.userId)).toEqual(["u_p7", "u_p8"]);
 
     actorId = "u_admin";
     await service.revokeHrFaculty(engAssignment.id);

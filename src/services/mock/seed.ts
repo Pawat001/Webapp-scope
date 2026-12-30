@@ -430,6 +430,30 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
       department: "ภาควิชาสถิติ",
       position: "อาจารย์",
     },
+    {
+      id: "u_p7",
+      name: "อ.ดร.กิตติพงษ์ วงศ์วิศวะ",
+      email: "kittipong.w@university.example",
+      role: "personnel",
+      department: "สาขาวิชาวิศวกรรมคอมพิวเตอร์",
+      position: "อาจารย์",
+    },
+    {
+      id: "u_p8",
+      name: "ผศ.ดร.มาลินี เทคโนโลยี",
+      email: "malinee.t@university.example",
+      role: "personnel",
+      department: "สาขาวิชาวิศวกรรมคอมพิวเตอร์",
+      position: "ผู้ช่วยศาสตราจารย์",
+    },
+    {
+      id: "u_p9",
+      name: "นายธนกร สนับสนุน",
+      email: "thanakorn.s@university.example",
+      role: "personnel",
+      department: "สาขาวิชาวิศวกรรมคอมพิวเตอร์",
+      position: "เจ้าหน้าที่สนับสนุน",
+    },
   ];
 
   const versions: AssessmentVersion[] = [
@@ -506,6 +530,16 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
       publishedAt: null,
       publishedBy: null,
     },
+    {
+      id: "per_2570_sample",
+      name: "รอบตัวอย่างที่เผยแพร่ ปีงบประมาณ 2569",
+      startDate: "2025-10-01",
+      endDate: "2026-03-31",
+      status: "closed",
+      versionId: V2,
+      publishedAt: null,
+      publishedBy: null,
+    },
   ];
 
   const submission = (
@@ -532,6 +566,9 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
     submission("sub_p4", "per_2570_1", V2, "u_p4", "revision_required", 50),
     submission("sub_p5", "per_2570_1", V2, "u_p5", "approved", 120),
     submission("sub_p1_old", "per_2569_2", V1, "u_p1", "approved", 24 * 80),
+    submission("sub_p7", "per_2570_1", V2, "u_p7", "resubmitted", 20),
+    submission("sub_p8", "per_2570_1", V2, "u_p8", "rejected", 70),
+    submission("sub_p7_sample", "per_2570_sample", V2, "u_p7", "approved", 24 * 400),
   ];
 
   let attachmentSeq = 0;
@@ -709,6 +746,10 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
     // u_p1 — previous round, assessed against the older criteria version
     course("sub_p1_old", "01418231", "โครงสร้างข้อมูลและขั้นตอนวิธี", 3, "so_course_solo", ok(), "v1_"),
     pub("sub_p1_old", "Efficient indexing for time-series stores", "so_pub_int_main", ok(), "v1_"),
+    // Engineering faculty samples — resubmitted, rejected, and published scenarios
+    course("sub_p7", "01429111", "การเขียนโปรแกรมวิศวกรรม", 3, "so_course_solo"),
+    course("sub_p8", "01429221", "ระบบฝังตัว", 3, "so_course_solo"),
+    course("sub_p7_sample", "01429111", "การเขียนโปรแกรมวิศวกรรม", 3, "so_course_solo", ok()),
   ];
 
   const event = (
@@ -811,6 +852,30 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
       comment: "ตรวจสอบครบถ้วน",
       at: ago(120),
     }),
+    event("rev_seed_11", {
+      submissionId: "sub_p7",
+      actorId: "u_p7",
+      kind: "status",
+      fromStatus: "revision_required",
+      toStatus: "resubmitted",
+      at: ago(20),
+    }),
+    event("rev_seed_12", {
+      submissionId: "sub_p8",
+      actorId: "u_rev",
+      kind: "status",
+      fromStatus: "under_review",
+      toStatus: "rejected",
+      at: ago(70),
+    }),
+    event("rev_seed_13", {
+      submissionId: "sub_p7_sample",
+      actorId: "u_rev",
+      kind: "status",
+      fromStatus: "under_review",
+      toStatus: "approved",
+      at: ago(24 * 400),
+    }),
   ];
 
   const auditEvents: AuditEvent[] = [
@@ -874,6 +939,78 @@ function buildLegacySeedV1(now: number = Date.now()): MockDbV1 {
 
 export function buildSeed(now: number = Date.now()): MockDb {
   const db = migrateMockDb(buildLegacySeedV1(now));
+  const faculty = db.faculties.find((item) => item.id === "fac_eng");
+  const branch = db.branches.find((item) => item.id === "br_ce");
+  if (!faculty || !branch) throw new Error("Seed engineering organization is missing");
+  for (const [userId, personnelCategory] of [
+    ["u_p7", "academic"],
+    ["u_p8", "academic"],
+    ["u_p9", "support"],
+  ] as const) {
+    const profile = db.employeeProfiles.find((item) => item.userId === userId);
+    if (!profile) throw new Error(`Seed employee profile is missing: ${userId}`);
+    Object.assign(profile, {
+      facultyId: faculty.id,
+      facultyName: faculty.name,
+      branchId: branch.id,
+      branchName: branch.name,
+      personnelCategory,
+      employmentType:
+        personnelCategory === "academic"
+          ? "สายวิชาการ (ข้อมูลจำลอง)"
+          : "สายสนับสนุน (ข้อมูลจำลอง)",
+    });
+  }
+  const samplePeriod = db.periods.find((period) => period.id === "per_2570_sample");
+  if (!samplePeriod) throw new Error("Seed published period is missing");
+  Object.assign(samplePeriod, {
+    eligiblePersonnelCategories: ["academic", "support"],
+    publishedAt: new Date(now - 24 * 3600_000).toISOString(),
+    publishedBy: "u_admin",
+  });
+  for (const submission of db.submissions.filter((item) =>
+    ["u_p7", "u_p8"].includes(item.userId),
+  )) {
+    const profile = db.employeeProfiles.find((item) => item.userId === submission.userId);
+    if (!profile) throw new Error(`Seed employee profile is missing: ${submission.userId}`);
+    submission.assessmentProfileSnapshot = {
+      position: profile.position,
+      facultyOrUnit: profile.facultyOrUnit,
+      facultyId: profile.facultyId,
+      facultyName: profile.facultyName,
+      branchId: profile.branchId,
+      branchName: profile.branchName,
+      personnelCategory: profile.personnelCategory,
+    };
+  }
+  db.periodRosters.push({
+    id: "ros_seed_sample",
+    periodId: samplePeriod.id,
+    status: "confirmed",
+    generatedAt: new Date(now - 3 * 24 * 3600_000).toISOString(),
+    generatedBy: "u_admin",
+    confirmedAt: new Date(now - 2 * 24 * 3600_000).toISOString(),
+    confirmedBy: "u_admin",
+    entries: ["u_p7", "u_p8", "u_p9"].map((userId) => {
+      const profile = db.employeeProfiles.find((item) => item.userId === userId);
+      if (!profile) throw new Error(`Seed employee profile is missing: ${userId}`);
+      return {
+        userId,
+        employeeId: profile.employeeId,
+        fullName: profile.fullName,
+        facultyId: profile.facultyId,
+        facultyName: profile.facultyName,
+        branchId: profile.branchId,
+        branchName: profile.branchName,
+        personnelCategory: profile.personnelCategory,
+        included: true,
+        source: "auto",
+        adjustmentReason: "",
+        adjustedBy: null,
+        adjustedAt: null,
+      };
+    }),
+  });
   db.hrAssignments.push({
     id: "hr_seed_1",
     userId: "u_p2",

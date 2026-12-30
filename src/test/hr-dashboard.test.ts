@@ -128,7 +128,8 @@ describe("HR Faculty Dashboard service", () => {
     actorId = "u_p2";
     const engView = await service.getHrFacultyDashboard("fac_eng", "per_2570_2");
     expect(engView.faculty.id).toBe("fac_eng");
-    expect(engView.counts.eligibleCount).toBe(0);
+    expect(engView.counts.eligibleCount).toBe(2);
+    expect(engView.rows.map((row) => row.userId)).toEqual(["u_p7", "u_p8"]);
 
     // Revoke fac_eng and verify immediate denial
     actorId = "u_admin";
