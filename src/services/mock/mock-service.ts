@@ -4,6 +4,12 @@
  */
 import { createNode as makeNode, newId, pendingReview } from "@/domain/factories";
 import {
+  buildFacultyMonitoringSummaries,
+  buildMonitoringRows,
+  computeMonitoringCounts,
+  emptyMonitoringCounts,
+} from "@/domain/monitoring";
+import {
   entryScore,
   computeEntryScore,
   computeTotals,
@@ -68,8 +74,11 @@ import {
 import {
   ServiceError,
   type AdminAssessmentView,
+  type AdminMonitoringDashboardView,
   type AssessmentService,
   type EvidenceReviewInput,
+  type HrDashboardCategoryFilter,
+  type HrFacultyDashboardView,
   type PeriodInput,
   type PersonnelWorkloadCriterion,
   type PersonnelWorkloadField,
@@ -180,6 +189,13 @@ function normalizeEligibleCategories(categories?: PersonnelCategory[]): Personne
     if (!unique.includes(category)) unique.push(category);
   }
   return unique;
+}
+
+function validateCategoryFilter(filter: string): HrDashboardCategoryFilter {
+  if (filter !== "academic" && filter !== "support" && filter !== "all") {
+    throw new ServiceError("VALIDATION", "ตัวกรองกลุ่มบุคลากรไม่ถูกต้อง");
+  }
+  return filter;
 }
 
 /** Admin-only reset helper for prototype storage; never exposed on AssessmentService. */
@@ -971,6 +987,131 @@ export function createMockService(deps: MockServiceDeps): AssessmentService {
             employmentStatus: profile.employmentStatus,
           })),
       );
+    },
+    async getHrFacultyDashboard(
+      facultyId,
+      periodId,
+      categoryFilter = "academic",
+    ): Promise<HrFacultyDashboardView> {
+      await wait();
+      const { faculty } = requireHrFacultyScope(facultyId);
+      const validFilter = validateCategoryFilter(categoryFilter);
+      const data = db();
+      const period = find(data.periods, periodId, "รอบการประเมิน");
+      const periodSummary: HrFacultyDashboardView["period"] = {
+        id: period.id,
+        name: period.name,
+        startDate: period.startDate,
+        endDate: period.endDate,
+        status: period.status,
+        eligiblePersonnelCategories: period.eligiblePersonnelCategories,
+      };
+      const roster = data.periodRosters.find((item) => item.periodId === period.id);
+      if (!roster) {
+        return copy({
+          faculty,
+          period: periodSummary,
+          rosterAvailability: "missing",
+          rosterConfirmedAt: null,
+          counts: emptyMonitoringCounts(),
+          rows: [],
+        });
+      }
+      if (roster.status !== "confirmed") {
+        return copy({
+          faculty,
+          period: periodSummary,
+          rosterAvailability: "draft",
+          rosterConfirmedAt: null,
+          counts: emptyMonitoringCounts(),
+          rows: [],
+        });
+      }
+
+      const rows = buildMonitoringRows({
+        roster,
+        period,
+        submissions: data.submissions,
+        facultyId: faculty.id,
+        categoryFilter: validFilter,
+      });
+
+      return copy({
+        faculty,
+        period: periodSummary,
+        rosterAvailability: "confirmed",
+        rosterConfirmedAt: roster.confirmedAt,
+        counts: computeMonitoringCounts(rows),
+        rows,
+      });
+    },
+    async getAdminMonitoringDashboard(
+      periodId,
+      facultyId = null,
+      categoryFilter = "academic",
+    ): Promise<AdminMonitoringDashboardView> {
+      await wait();
+      requireRole("admin");
+      const validFilter = validateCategoryFilter(categoryFilter);
+      const data = db();
+      const period = find(data.periods, periodId, "รอบการประเมิน");
+      const faculty = facultyId === null ? null : find(data.faculties, facultyId, "คณะ");
+      const periodSummary: AdminMonitoringDashboardView["period"] = {
+        id: period.id,
+        name: period.name,
+        startDate: period.startDate,
+        endDate: period.endDate,
+        status: period.status,
+        eligiblePersonnelCategories: period.eligiblePersonnelCategories,
+      };
+      const roster = data.periodRosters.find((item) => item.periodId === period.id);
+      if (!roster) {
+        return copy({
+          scopeFacultyId: faculty?.id ?? null,
+          faculty,
+          period: periodSummary,
+          rosterAvailability: "missing",
+          rosterConfirmedAt: null,
+          counts: emptyMonitoringCounts(),
+          facultySummaries: [],
+          rows: [],
+        });
+      }
+      if (roster.status !== "confirmed") {
+        return copy({
+          scopeFacultyId: faculty?.id ?? null,
+          faculty,
+          period: periodSummary,
+          rosterAvailability: "draft",
+          rosterConfirmedAt: null,
+          counts: emptyMonitoringCounts(),
+          facultySummaries: [],
+          rows: [],
+        });
+      }
+
+      const rows = buildMonitoringRows({
+        roster,
+        period,
+        submissions: data.submissions,
+        facultyId: faculty?.id ?? null,
+        categoryFilter: validFilter,
+      });
+      const facultySummaries =
+        faculty === null
+          ? buildFacultyMonitoringSummaries({ faculties: data.faculties, rows })
+          : [];
+
+      return copy({
+        scopeFacultyId: faculty?.id ?? null,
+        faculty,
+        period: periodSummary,
+        rosterAvailability: "confirmed",
+        rosterConfirmedAt: roster.confirmedAt,
+        counts: computeMonitoringCounts(rows),
+        facultySummaries,
+        rows,
+      });
     },
 
     // ---- Rounds ----

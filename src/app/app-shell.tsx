@@ -1,5 +1,6 @@
 import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
+  BarChart3,
   CalendarRange,
   BookOpen,
   ClipboardCheck,
@@ -34,16 +35,17 @@ import { SessionProvider, useSession } from "./session";
 
 interface NavItem {
   to:
-    | "/"
-    | "/criteria"
-    | "/periods"
-    | "/my-assessment"
-    | "/my-results"
-    | "/my-profile"
-    | "/reviews"
-    | "/knowledge"
-    | "/hr-assignments"
-    | "/hr";
+  | "/"
+  | "/criteria"
+  | "/periods"
+  | "/my-assessment"
+  | "/my-results"
+  | "/my-profile"
+  | "/reviews"
+  | "/knowledge"
+  | "/hr-assignments"
+  | "/hr"
+  | "/admin-monitoring";
   label: string;
   icon: LucideIcon;
   roles?: Role[];
@@ -61,6 +63,7 @@ const NAV: NavItem[] = [
   { to: "/criteria", label: "เกณฑ์การประเมิน", icon: ListTree, roles: ["admin"] },
   { to: "/periods", label: "รอบและฉบับเกณฑ์", icon: CalendarRange, roles: ["admin"] },
   { to: "/hr-assignments", label: "จัดการสิทธิ์ HR", icon: ShieldCheck, roles: ["admin"] },
+  { to: "/admin-monitoring", label: "ติดตามผลทั้งมหาวิทยาลัย", icon: BarChart3, roles: ["admin"] },
 ];
 
 function Brand() {

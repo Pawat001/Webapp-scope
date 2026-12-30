@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AdminMonitoringRouteImport } from './routes/admin-monitoring'
 import { Route as CriteriaRouteImport } from './routes/criteria'
 import { Route as HrRouteImport } from './routes/hr'
 import { Route as HrAssignmentsRouteImport } from './routes/hr-assignments'
@@ -27,6 +28,11 @@ import { Route as ReviewsSubmissionIdRouteImport } from './routes/reviews.$submi
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminMonitoringRoute = AdminMonitoringRouteImport.update({
+  id: '/admin-monitoring',
+  path: '/admin-monitoring',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CriteriaRoute = CriteriaRouteImport.update({
@@ -97,6 +103,7 @@ const ReviewsSubmissionIdRoute = ReviewsSubmissionIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/admin-monitoring': typeof AdminMonitoringRoute
   '/criteria': typeof CriteriaRoute
   '/hr': typeof HrRoute
   '/hr-assignments': typeof HrAssignmentsRoute
@@ -113,6 +120,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/admin-monitoring': typeof AdminMonitoringRoute
   '/criteria': typeof CriteriaRoute
   '/hr': typeof HrRoute
   '/hr-assignments': typeof HrAssignmentsRoute
@@ -129,6 +137,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/admin-monitoring': typeof AdminMonitoringRoute
   '/criteria': typeof CriteriaRoute
   '/hr': typeof HrRoute
   '/hr-assignments': typeof HrAssignmentsRoute
@@ -147,6 +156,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/admin-monitoring'
     | '/criteria'
     | '/hr'
     | '/hr-assignments'
@@ -163,6 +173,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/admin-monitoring'
     | '/criteria'
     | '/hr'
     | '/hr-assignments'
@@ -178,6 +189,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/admin-monitoring'
     | '/criteria'
     | '/hr'
     | '/hr-assignments'
@@ -195,6 +207,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AdminMonitoringRoute: typeof AdminMonitoringRoute
   CriteriaRoute: typeof CriteriaRoute
   HrRoute: typeof HrRoute
   HrAssignmentsRoute: typeof HrAssignmentsRoute
@@ -215,6 +228,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin-monitoring': {
+      id: '/admin-monitoring'
+      path: '/admin-monitoring'
+      fullPath: '/admin-monitoring'
+      preLoaderRoute: typeof AdminMonitoringRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/criteria': {
@@ -327,6 +347,7 @@ const KnowledgeRouteWithChildren = KnowledgeRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AdminMonitoringRoute: AdminMonitoringRoute,
   CriteriaRoute: CriteriaRoute,
   HrRoute: HrRoute,
   HrAssignmentsRoute: HrAssignmentsRoute,

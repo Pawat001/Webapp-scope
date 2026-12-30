@@ -37,6 +37,7 @@ import type {
   PersonnelCategory,
   ReviewEvent,
   Submission,
+  SubmissionStatus,
   User,
   WorkloadEntry,
   WorkEntry,
@@ -109,6 +110,65 @@ export interface HrScopedPersonnelItem {
   branchName: string | null;
   personnelCategory: PersonnelCategory;
   employmentStatus: string;
+}
+
+export type HrRosterAvailability = "confirmed" | "draft" | "missing";
+
+export type HrSubmissionProgressStatus = "not_submitted" | SubmissionStatus;
+
+export type HrDashboardCategoryFilter = PersonnelCategory | "all";
+
+export interface HrDashboardCounts {
+  eligibleCount: number;
+  notYetSubmittedCount: number;
+  submittedOrUnderReviewCount: number;
+  revisionOrResubmittedCount: number;
+  approvedOrRejectedCount: number;
+  submittedRatePercent: number;
+}
+
+export interface HrDashboardPersonnelRow {
+  userId: Id;
+  employeeId: string;
+  fullName: string;
+  facultyId: Id | null;
+  facultyName: string | null;
+  branchId: Id | null;
+  branchName: string | null;
+  personnelCategory: PersonnelCategory;
+  progressStatus: HrSubmissionProgressStatus;
+  submittedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface HrFacultyDashboardView {
+  faculty: Faculty;
+  period: Pick<
+    EvaluationPeriod,
+    "id" | "name" | "startDate" | "endDate" | "status" | "eligiblePersonnelCategories"
+  >;
+  rosterAvailability: HrRosterAvailability;
+  rosterConfirmedAt: string | null;
+  counts: HrDashboardCounts;
+  rows: HrDashboardPersonnelRow[];
+}
+
+export interface AdminFacultyMonitoringSummary {
+  facultyId: Id | null;
+  facultyCode: string | null;
+  facultyName: string;
+  counts: HrDashboardCounts;
+}
+
+export interface AdminMonitoringDashboardView {
+  scopeFacultyId: Id | null;
+  faculty: Faculty | null;
+  period: HrFacultyDashboardView["period"];
+  rosterAvailability: HrRosterAvailability;
+  rosterConfirmedAt: string | null;
+  counts: HrDashboardCounts;
+  facultySummaries: AdminFacultyMonitoringSummary[];
+  rows: HrDashboardPersonnelRow[];
 }
 
 export type PersonnelFieldType = Exclude<FieldType, "score">;
@@ -248,6 +308,16 @@ export interface AssessmentService {
   revokeHrFaculty(assignmentId: Id): Promise<HrFacultyAssignment>;
   getMyHrScope(): Promise<HrScopeSummary>;
   listHrFacultyAcademicPersonnel(facultyId: Id): Promise<HrScopedPersonnelItem[]>;
+  getHrFacultyDashboard(
+    facultyId: Id,
+    periodId: Id,
+    categoryFilter?: HrDashboardCategoryFilter,
+  ): Promise<HrFacultyDashboardView>;
+  getAdminMonitoringDashboard(
+    periodId: Id,
+    facultyId?: Id | null,
+    categoryFilter?: HrDashboardCategoryFilter,
+  ): Promise<AdminMonitoringDashboardView>;
 
   // Rounds
   listPeriods(): Promise<EvaluationPeriod[]>;
